@@ -208,11 +208,11 @@ def register_ci_gate(
             ctx.dm_all(ctx.prompt('ci_gate_team', **values), kind='urgent')
         elif action == 'lift':
             ctx.log(f'main failed for {minutes}m; fix-main restriction lifted')
-            ctx.chat(ctx.prompt('ci_gate_lifted', **values))
+            ctx.board(ctx.prompt('ci_gate_lifted', **values),
+                      headline=f'main still fails after {minutes}m; the fix-main restriction is lifted')
         elif action == 'recovered':
             ctx.log(f'main passes again at {sha[:12]}')
-            ctx.board(f'main passes its full suite again at {sha[:8]}', kind='FACT')
-            ctx.chat(ctx.prompt('ci_gate_recovered', **values))
+            ctx.board(ctx.prompt('ci_gate_recovered', **values), headline=f'main passes its full suite again at {sha[:8]}')
 
     @config.every(
         lambda cfg: cfg.get('ci_gate_every'),
@@ -259,7 +259,7 @@ PROMPTS = {
         'URGENT: `main` fails its full suite (`agensh / main`) at ${SHA}, the merge of ${CHANGE}. '
         'You merged it, so you fix it: find the failure in the Actions log for that commit, then open '
         'a PR whose title starts with `[fix-main]` (or label it `fix-main`). Until `main` passes, '
-        'only fix-main PRs can merge. Tell the team in the channel what you found.\n'
+        'only fix-main PRs can merge. Tell the team on the board what you found.\n'
     ),
     'ci_gate_broken_unknown': (
         'URGENT: `main` fails its full suite (`agensh / main`) at ${SHA}, after ${CHANGE}; no worker\'s merge is '
@@ -270,7 +270,7 @@ PROMPTS = {
     'ci_gate_team': (
         'URGENT: `main` has failed its full suite (`agensh / main`) for ${MINUTES} minutes, since '
         '${SHA} (${CHANGE}). Only PRs titled `[fix-main] ...` or labeled `fix-main` can merge until '
-        'it passes. Check the channel and the board for who is fixing it; if nobody is, take it, and '
+        'it passes. Check the board for who is fixing it; if nobody is, take it, and '
         'settle overlaps by direct message.\n'
     ),
     'ci_gate_lifted': (

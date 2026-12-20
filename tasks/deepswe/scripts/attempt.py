@@ -25,7 +25,7 @@ import threading
 import time
 
 from .images import Commands
-from .services import API, ServiceRequestError, error_context
+from .services import API, error_context
 from .settings import PROMPTS, attempt_skills, harness_settings, worker_memory_mb
 from .state import runner_identity
 from .usage import SESSION_ARCHIVES, session_calls, skill_sessions, unrecorded_usage, usage_summary
@@ -159,12 +159,9 @@ class StartGroup:
 
 class TeamAttempt:
     # The team stack's profile (tasks/<BENCHMARK>/compose_profile.py); the name of its Gitea
-    # organization and Mattermost team, which is also the prefix of its accounts; its channel's title.
+    # organization, which is also the prefix of its accounts.
     BENCHMARK = ""
     ORG = ""
-    CHANNEL_TITLE = ""
-    # Mattermost's channel type: "P" (private) or "O" (open to the team); workers are members either way.
-    CHANNEL_TYPE = "P"
     DEFAULT_SKILL_CONFIG = ""
     # How long a worker may take to open its ACP socket: retries, 2 seconds apart.
     WORKER_HEALTH_RETRIES = 60
@@ -191,7 +188,6 @@ class TeamAttempt:
         self.compose = []
         self.services = {}
         self.started = False
-        self.channel = None
         # The skill runtime of the attempt (python3 -m skills run), from the clock's start to its end.
         self.skills = None
         self.skills_log = None
@@ -235,8 +231,8 @@ class TeamAttempt:
         """Put the task's base on the team repository's main."""
         raise NotImplementedError
 
-    def render_brief(self, team_id: str, channel_id: str) -> str:
-        """The task brief the kickoff and issue #1 carry, once the Mattermost IDs exist."""
+    def render_brief(self) -> str:
+        """The task brief the kickoff and issue #1 carry."""
         raise NotImplementedError
 
     def export(self, git: list, head: str) -> dict:
@@ -296,8 +292,7 @@ class TeamAttempt:
         # (skills/README.md). The skill runtime does not write it again.
         shutil.copytree(self.directory / "worker", self.data / "skills/shared")
         private = {name: secrets.token_hex(24) for name in
-                   ("GITEA_ADMIN_PASSWORD", "MATTERMOST_ADMIN_PASSWORD", "MYSQL_PASSWORD",
-                    "MYSQL_ROOT_PASSWORD", "SECRET_SERVICE_INTERNAL_AUTH")}
+                   ("GITEA_ADMIN_PASSWORD", "RELATA_ADMIN_TOKEN", "SECRET_SERVICE_INTERNAL_AUTH")}
         config, a = self.config, self.attempt
         flags = self.images.get("copilot_flags", dict(effort="--reasoning-effort", no_remote=False))
         common = dict(PROFILE="data", DATA_ROOT=str(self.directory), ORG_NAME=self.ORG, REPOS="main",
@@ -311,9 +306,8 @@ class TeamAttempt:
                       ANTHROPIC_API_KEY="local-proxy-no-auth", ANTHROPIC_BASE_URL="http://egress-proxy:4180",
                       # Copilot caps Messages output at 32000; the egress proxy raises it.
                       MESSAGES_MAX_TOKENS=str(config["max_output_tokens"]),
-                      EDGE_HTTP_PORT=str(a["http_port"]), EDGE_MM_PORT=str(a["mm_port"]),
-                      GITEA_ADMIN_USER="chairman", MATTERMOST_ADMIN_USER="mmadmin", EDGE_DOMAIN="localhost",
-                      MATTERMOST_SITE_URL=f"http://localhost:{a['mm_port']}",
+                      EDGE_HTTP_PORT=str(a["http_port"]),
+                      GITEA_ADMIN_USER="chairman", EDGE_DOMAIN="localhost",
                       PROXY_IMAGE=self.prepared["infra"]["proxy"]["id"],
                       JOBS=str(self.task["cpus"])) | self.task_variables() | self.settings.environment() | private
         if self.settings.harness == "claude":
@@ -350,7 +344,7 @@ class TeamAttempt:
             if name != "skills":
                 overrides.setdefault("networks", {})[name] = {"ipam": {"config": [{"subnet": subnet}]}}
         for name, image_key in (("gitea", "gitea"), ("gitea-admin-init", "gitea"),
-                                 ("nginx-edge", "nginx"), ("mysql", "mysql"), ("mattermost", "mattermost")):
+                                 ("nginx-edge", "nginx"), ("relata", "relata"), ("relata-token", "relata")):
             overrides["services"][name] = {"image": self.prepared["infra"][image_key]["id"]}
         # Workers get the task's limits (its memory within the run's cap); each router waits for its agent's socket.
         # The task's values as written: Compose would put its own variables in for a `$` in them.
@@ -419,7 +413,7 @@ class TeamAttempt:
         return dict(
             task=self.BENCHMARK, project=a["project"], data=str(self.data), start_ms=self.started_ms,
             seconds=a["budget"], org=self.ORG, repository="main", board=self.profile["board"],
-            channel=self.channel, workers=[f"{self.ORG}-{name}" for name in self.worker_names()],
+            workers=[f"{self.ORG}-{name}" for name in self.worker_names()],
             docker=list(self.commands.docker),
             config_file=config_file, enabled=enabled, params=params, disabled=disabled,
             # Where the skills find the task's texts, after the skill config's own directories: the
@@ -501,13 +495,6 @@ class TeamAttempt:
         self.update(skills=dict(exit=code, runs=runs, left_behind=left))
 
     # ---- services
-    def prepare_mm_directories(self):
-        for name in ("data", "logs", "config", "plugins"):
-            (self.data / "mattermost" / name).mkdir(parents=True, exist_ok=True)
-        self.commands.docker_run("run", "--rm", "--network", "none", "--user", "0:0", "--volume",
-                                  f"{self.data}/mattermost:/mm", "--entrypoint", "sh",
-                                  self.prepared["infra"]["proxy"]["id"], "-c", "chown -R 2000:2000 /mm")
-
     def repository_url(self) -> str:
         return f"http://127.0.0.1:{self.attempt['http_port']}/{self.ORG}/main.git"
 
@@ -530,40 +517,13 @@ class TeamAttempt:
         finally:
             helper.unlink(missing_ok=True)
 
-    def setup_mattermost(self):
-        api = API(f"http://127.0.0.1:{self.attempt['mm_port']}/api/v4")
-        user, headers = api.request("POST", "/users/login",
-                                    dict(login_id="mmadmin", password=self.env["MATTERMOST_ADMIN_PASSWORD"]))
-        token = headers.get("Token")
-        if not token:
-            raise RuntimeError("Mattermost login returned no token")
-        api.headers["Authorization"] = "Bearer " + token
-        # Bootstrap created the team and the workers' accounts, or the stack did not come up.
-        team = api.json("GET", "/teams/name/" + self.ORG)
-        users = [api.json("GET", f"/users/username/{self.ORG}-{name}") for name in self.worker_names()]
-        for member in [user] + users:
-            api.json("POST", f"/teams/{team['id']}/members", dict(team_id=team["id"], user_id=member["id"]))
-        # Every team has its task channel, whatever its size.
-        name = self.profile["channel"]
-        try:
-            channel = api.json("GET", f"/teams/{team['id']}/channels/name/{name}")
-        except ServiceRequestError as error:
-            if error.context["http_status"] != 404:
-                raise
-            channel = api.json("POST", "/channels", dict(team_id=team["id"], name=name,
-                                                        display_name=self.CHANNEL_TITLE, type=self.CHANNEL_TYPE))
-        for worker in users:
-            api.json("POST", f"/channels/{channel['id']}/members", dict(user_id=worker["id"]))
-            api.json("GET", f"/channels/{channel['id']}/members/{worker['id']}")
-        self.mm, self.mm_team, self.channel = api, team["id"], channel["id"]
-        self.dm_channels = [api.json("POST", "/channels/direct", [user["id"], worker["id"]])["id"] for worker in users]
-        self.task_brief = self.render_brief(team["id"], channel["id"])
-        self.kickoff = render((self.directory / "worker/prompts/kickoff.txt").read_text(), dict(TASK_BRIEF=self.task_brief))
-        self.update(mattermost_team_id=team["id"], task_channel_id=self.channel,
-                    task_brief_sha256=sha256(self.task_brief.encode()), kickoff_sha256=sha256(self.kickoff.encode()))
-
-    def post(self, channel, message):
-        self.mm.json("POST", "/posts", dict(channel_id=channel, message=message))
+    def prepare_brief(self):
+        """The brief the workers are given, and a record of it and of the kickoff the identity service makes of it
+        (core/secret-service/identities.py)."""
+        self.task_brief = self.render_brief()
+        kickoff = render((self.directory / "worker/prompts/kickoff.txt").read_text(),
+                         dict(TASK_BRIEF=self.task_brief.rstrip("\n"))).rstrip("\n")
+        self.update(task_brief_sha256=sha256(self.task_brief.encode()), kickoff_sha256=sha256(kickoff.encode()))
 
     def gitea(self):
         basic = base64.b64encode(("chairman:" + self.env["GITEA_ADMIN_PASSWORD"]).encode()).decode()
@@ -582,9 +542,8 @@ class TeamAttempt:
             raise RuntimeError("The task must be Gitea issue #1 in a fresh repository")
         # The clock starts before the workers do, so the wake-up ramp is in the budget.
         self.start_clock()
-        # Sessions are no longer refreshed in the last 15 minutes; the bridge gives each one the IDs.
-        run_control.write_control(self.data / "control/run.json", self.started_ms, self.attempt["budget"],
-                                  dict(team_id=self.mm_team, channel_id=self.channel))
+        # Sessions are no longer refreshed in the last 15 minutes.
+        run_control.write_control(self.data / "control/run.json", self.started_ms, self.attempt["budget"])
         # Routers show event times from the run's start.
         self.write_compose_variables(**self.clock_variables())
         # The run's skills start with the clock, before any worker starts.
@@ -611,7 +570,7 @@ class TeamAttempt:
         return wake_schedule.parse(self.config.get("wake_schedule"))
 
     def wake_workers(self):
-        """Start each worker and its router on the ramp, then send it the kickoff by direct message: the next
+        """Start each worker and its router on the ramp, then have it sent the kickoff through the board: the next
         worker's start is the stagger of the minute of the ramp in which this one's began, or later.
         Later workers start with earlier workers' claims already on the board."""
         woken, schedule, ramp_start = [], self.wake_schedule(), time.monotonic()
@@ -623,7 +582,8 @@ class TeamAttempt:
             started = time.monotonic()
             self.cc("up", "--detach", "--no-build", "--no-deps", "--wait", "--wait-timeout", "900",
                     f"agent-{name}", f"mini-router-{name}")
-            self.post(self.dm_channels[index - 1], self.kickoff)
+            self.cc("exec", "-T", "secret-service", "python", "/app/main.py", "wake", f"{self.ORG}-{name}",
+                    stdout=subprocess.DEVNULL)
             woken.append(now())
             self.update(workers_woken_at=woken)
             stagger = wake_schedule.stagger_at(schedule, started - ramp_start)
@@ -770,9 +730,8 @@ class TeamAttempt:
         error = None
         try:
             self.update(stage="ports")
-            for port in (self.attempt["http_port"], self.attempt["mm_port"]):
-                if not port_free(port):
-                    raise RuntimeError(f"Attempt port {port} is already in use")
+            if not port_free(self.attempt["http_port"]):
+                raise RuntimeError(f"Attempt port {self.attempt['http_port']} is already in use")
             self.update(stage="compose")
             self.setup_compose()
             if self.commands.docker_capture("ps", "--all", "--quiet", "--filter",
@@ -780,14 +739,13 @@ class TeamAttempt:
                 raise ValueError("Compose project already exists")
             self.started = True
             self.update(stage="infrastructure")
-            self.prepare_mm_directories()
             infra = [name for name in self.services
                      if not name.startswith(("agent-worker", "mini-router-worker"))]
             self.cc("up", "--detach", "--no-build", "--wait", "--wait-timeout", "900", *infra)
             self.update(stage="seed_repository")
             self.seed_team()
-            self.update(stage="mattermost")
-            self.setup_mattermost()
+            self.update(stage="brief")
+            self.prepare_brief()
             self.update(stage="worker_start")
             self.start_team()
             self.update(stage="inference")

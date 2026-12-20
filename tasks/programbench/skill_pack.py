@@ -72,7 +72,6 @@ config = SkillConfig('programbench', prompt_dirs=PROMPT_DIRS)
 config.setup_key('repo', 'PBENCH_REPO')
 config.setup_key('cleanroom_tag', 'PBENCH_CLEANROOM_TAG')
 config.setup_key('eval_slots', 'PBENCH_EVAL_SLOTS', 'count')
-config.setup_key('bringup_settle_s', 'PBENCH_BRINGUP_SETTLE_S', 'count')
 config.setup_key('staggered_bringup', 'PBENCH_STAGGERED_BRINGUP', 'flag')
 
 # ---------------------------------------------------------------------------
@@ -100,7 +99,6 @@ config.setup(
     # Team & wake bring-up
     workers=None,                    # default: 8
     wake_schedule=None,              # seconds apart by minute of the ramp; default {30: [None, 60], 3: [61, None]}
-    bringup_settle_s=None,           # default: 20
     staggered_bringup=None,          # default: True
     # Harness, model, limits & provider flags (None inherits core/agent/config/harness.json)
     harness=None,                    # 'copilot' | 'pi' | 'codex' | 'claude'

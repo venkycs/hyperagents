@@ -63,17 +63,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY --from=mcp_src /usr/local/bin/gitea-mcp /usr/local/bin/gitea-mcp
 RUN chmod +x /usr/local/bin/gitea-mcp
-ARG MATTERMOST_MCP_VERSION=0.5.1
-# What the server is built on decides what its results look like (core/agent/mcp/notice_shim.cjs): pinned as
-# well, to the releases the shim was checked against.
-ARG FASTMCP_VERSION=3.4.13
-ARG MCP_VERSION=1.30.0
-ARG UV_VERSION=0.12.0
-RUN curl -LsSf "https://astral.sh/uv/${UV_VERSION}/install.sh" | sh \
-    && /root/.local/bin/uv tool install --no-cache "mcp-server-mattermost==${MATTERMOST_MCP_VERSION}" \
-        --with "fastmcp==${FASTMCP_VERSION}" --with "mcp==${MCP_VERSION}" \
-    && cp /root/.local/bin/mcp-server-mattermost /usr/local/bin/mcp-server-mattermost \
-    && chmod 0711 /root
+# The task's toolchains may be under /root, which the worker's account must be able to pass through.
+RUN chmod 0711 /root
 
 # The worker's role and the benchmark brief are not part of the image: the run's skills write the
 # role to /opt/skills/prompts/agents.md, and the team stack mounts the brief at /opt/agensh/prompts/

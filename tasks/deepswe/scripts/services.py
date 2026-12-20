@@ -1,4 +1,4 @@
-"""A minimal JSON client for the team's Gitea and Mattermost, and safe diagnostics for its failures."""
+"""A minimal JSON client for the team's Gitea, and safe diagnostics for its failures."""
 
 from __future__ import annotations
 

@@ -430,11 +430,11 @@ def read_run_config(path: Path, defaults: dict, *, default_suite: Path, default_
 
 
 def check_ports(config: dict, attempts: list) -> None:
-    """Every attempt publishes two loopback ports from port_base; they must be real ports that the
+    """Every attempt publishes one loopback port from port_base; they must be real ports that the
     kernel will not hand out as ephemeral ones."""
-    if attempts[-1]["mm_port"] > 65535:
+    if attempts[-1]["http_port"] > 65535:
         raise ValueError("port_base and attempt count exceed the available port range")
-    low_port, high_port = config["port_base"], attempts[-1]["mm_port"]
+    low_port, high_port = config["port_base"], attempts[-1]["http_port"]
     eph_low, eph_high = ephemeral_port_range()
     if low_port <= eph_high and high_port >= eph_low:
         raise ValueError(
@@ -449,7 +449,7 @@ SOURCE_PATTERNS = (
     "core/proxy/*.py", "core/tools/gen_compose_prod.py", ".dockerignore", "skills/**/*.py",
 )
 SOURCE_DIRECTORIES = ("core/mini-router", "core/board-service", "core/secret-service", "core/docker/bootstrap",
-                      "core/docker/nginx-edge", "core/docker/mysql-init")
+                      "core/docker/nginx-edge", "core/docker/relata")
 SKIPPED_PARTS = {"node_modules", "__pycache__", "dist", ".venv", ".pytest_cache"}
 
 

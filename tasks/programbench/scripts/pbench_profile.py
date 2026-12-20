@@ -9,7 +9,7 @@
     pbench_profile.py probe --profile FILE
         shell assignments describing the model request the profile's harness makes through the proxy
     pbench_profile.py stack --profile FILE
-        shell assignments of the profile's board and task channel
+        shell assignment of the profile's board
     pbench_profile.py shadowed --profile FILE --stack FILE
         the caller's variables that the rendered stack takes from the profile instead
 
@@ -47,8 +47,8 @@ PROMPT_DIRS = [str(ROOT / 'tasks/programbench/prompts')]
 PROXY_URL = 'http://egress-proxy:4180'
 MARKER = ('# Local additions: lines below this one are kept when the profile is regenerated, '
           'and replace the generated keys they name.')
-PASSWORDS = (('GITEA_ADMIN_PASSWORD', 22), ('MYSQL_ROOT_PASSWORD', 64), ('MYSQL_PASSWORD', 64),
-             ('SECRET_SERVICE_INTERNAL_AUTH', 64), ('MATTERMOST_ADMIN_PASSWORD', 23))
+PASSWORDS = (('GITEA_ADMIN_PASSWORD', 22), ('RELATA_ADMIN_TOKEN', 64),
+             ('SECRET_SERVICE_INTERNAL_AUTH', 64))
 # Setup variables that decide which profile is written or are written under another name.
 GENERATION_ONLY = frozenset({'TASKS', 'MODE', 'PROFILE_SUFFIX', 'PORT_BASE', 'SUBNET_OCTET', 'WORKERS',
                              'AGENT_IMAGE_TAG', 'SKILLS', 'SKILL_DISABLE'})
@@ -61,15 +61,14 @@ HARNESS_KEYS = frozenset({'COPILOT_PROVIDER_TYPE', *COPILOT_KEYS, *CLAUDE_KEYS})
 # Optional run settings, from the caller's environment or the skill config.
 RUN_KEYS = ('MINI_ROUTER_IMAGE', 'BOARD_IMAGE', 'BOOTSTRAP_IMAGE', 'SECRET_SERVICE_IMAGE',
             'CODE_MODE_OUTPUT_TOKENS', 'AGENT_SHUTDOWN_ARCHIVE_IGNORED',
-            'HOURS', 'PBENCH_REPO', 'PBENCH_BRINGUP_SETTLE_S', 'PBENCH_STAGGERED_BRINGUP',
+            'HOURS', 'PBENCH_REPO', 'PBENCH_STAGGERED_BRINGUP',
             'KICKOFF_WAIT_MS', 'PBENCH_EVAL_SLOTS', 'SKIP_EVAL')
 SKILL_KEYS = ('SKILL_CONFIG', 'SKILL_PARAMS', 'SKILL_DISABLE')
 # Stack settings without a setup key; Compose reads them from the profile only, so the caller's
 # value is recorded when the profile is generated.
 STACK_TUNABLES = ('PBENCH_PUBLIC_PORT', 'EDGE_BIND', 'UPSTREAM_RESPONSE_VERBOSITY', 'UPSTREAM_RETRY_ATTEMPTS',
-                  'UPSTREAM_CONNECT_TIMEOUT_SECONDS', 'STRIP_REASONING', 'MM_MAX_USERS_PER_TEAM',
-                  'MM_SQL_MAX_OPEN_CONNS', 'MM_SQL_MAX_IDLE_CONNS', 'MM_NOFILE', 'GITEA_NOFILE',
-                  'MYSQL_MAX_CONNECTIONS', 'MYSQL_INNODB_BUFFER_POOL_SIZE', 'ACT_CAPACITY', 'ACT_JOB_LIMITS',
+                  'UPSTREAM_CONNECT_TIMEOUT_SECONDS', 'STRIP_REASONING', 'GITEA_NOFILE',
+                  'RELATA_IMAGE', 'RELATA_MEMORY_BUDGET_MB', 'ACT_CAPACITY', 'ACT_JOB_LIMITS',
                   'ACT_JOB_NETWORK', 'ACT_JOB_TIMEOUT')
 # What a runner sets while a run is in progress (core/scripts/compose.py forwards these).
 RUN_VARIABLES = frozenset({'PBENCH_BIN', 'AGENSH_RUN_START_MS', 'KICKOFF_WAIT_MS'})
@@ -175,12 +174,11 @@ def stack_slice():
 
 
 def stack_names(values):
-    """The profile's board and task channel: its own, else ProgramBench's (compose_profile.py)."""
+    """The profile's board: its own, else ProgramBench's (compose_profile.py)."""
     spec = importlib.util.spec_from_file_location('pbench_compose_profile', ROOT / 'tasks/programbench/compose_profile.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return dict(BOARD_ID=(values.get('BOARD_ID') or module.PROFILE['board']).strip(),
-                CHANNEL_NAME=(values.get('CHANNEL_NAME') or module.PROFILE['channel']).strip())
+    return dict(BOARD_ID=(values.get('BOARD_ID') or module.PROFILE['board']).strip())
 
 
 def model_request(values):
@@ -328,8 +326,7 @@ def generate(out, mode, task, index, port_base, octet, workers, flags, environ=N
     if suffix:
         profile += f'-{suffix}'
     http = port_base + index * 10
-    mm = http + 2
-    if not 1 <= http <= 65533 or not 0 <= int(octet) <= 255:
+    if not 1 <= http <= 65535 or not 0 <= int(octet) <= 255:
         sys.exit('FATAL: PORT_BASE or SUBNET_OCTET produces an invalid port/subnet')
 
     prefix = 24
@@ -363,18 +360,13 @@ def generate(out, mode, task, index, port_base, octet, workers, flags, environ=N
         ('ORG_NAME', 'pbench'),
         ('PROFILE', profile),
         ('EDGE_HTTP_PORT', http),
-        ('EDGE_MM_PORT', mm),
         ('EDGE_DOMAIN', 'localhost'),
-        ('MATTERMOST_SITE_URL', f'http://localhost:{mm}'),
         ('DATA_ROOT', f'{ROOT}/.claude-team-data'),
         ('PBENCH_CLEANROOM_TAG', task_env.get('PBENCH_CLEANROOM_TAG') or 'task_cleanroom_v6'),
         ('GITEA_ADMIN_USER', 'chairman'),
         ('GITEA_ADMIN_PASSWORD', passwords['GITEA_ADMIN_PASSWORD']),
-        ('MYSQL_ROOT_PASSWORD', passwords['MYSQL_ROOT_PASSWORD']),
-        ('MYSQL_PASSWORD', passwords['MYSQL_PASSWORD']),
+        ('RELATA_ADMIN_TOKEN', passwords['RELATA_ADMIN_TOKEN']),
         ('SECRET_SERVICE_INTERNAL_AUTH', passwords['SECRET_SERVICE_INTERNAL_AUTH']),
-        ('MATTERMOST_ADMIN_USER', 'mmadmin'),
-        ('MATTERMOST_ADMIN_PASSWORD', passwords['MATTERMOST_ADMIN_PASSWORD']),
         ('ANTHROPIC_BASE_URL', base_url),
         ('PBENCH_LLM_UPSTREAM', task_env['LLM_UPSTREAM']),
         ('AGENT_HARNESS', harness),

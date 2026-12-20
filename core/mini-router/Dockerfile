@@ -23,5 +23,7 @@ COPY --from=build /build/dist ./dist
 COPY --from=build /build/node_modules ./node_modules
 COPY --from=sources /source.sha256 /opt/agensh-source.sha256
 ENV NODE_ENV=production
+# The stack mounts a volume here, which takes this owner: the router runs as 10000.
+RUN mkdir -p /opt/data/delivery-receipts && chown 10000:10000 /opt/data/delivery-receipts
 EXPOSE 8645
 CMD ["node", "dist/main.js"]

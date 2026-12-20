@@ -55,7 +55,7 @@ def exact_version(value):
 
 
 # The worker's MCP servers (config/mcp.json.tmpl). A prompt names their tools with ${MCP_<SERVER>}.
-MCP_SERVERS = ('board', 'gitea', 'mattermost')
+MCP_SERVERS = ('board', 'gitea')
 
 
 def mcp_tool_prefix(kind, server):
@@ -68,7 +68,7 @@ def mcp_tool_prefix(kind, server):
 
 
 def mcp_tool_prefixes(kind):
-    """${MCP_BOARD}, ${MCP_GITEA} and ${MCP_MATTERMOST} for the harness, as prompts name them."""
+    """${MCP_BOARD} and ${MCP_GITEA} for the harness, as prompts name them."""
     return {f'MCP_{server.upper()}': mcp_tool_prefix(kind, server) for server in MCP_SERVERS}
 
 

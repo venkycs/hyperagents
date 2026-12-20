@@ -368,22 +368,20 @@ def open_session(peer_id):
             setup_pending = True
     turn = active_turn
     if not resumed or identity_stale:
-        control_path = Path(os.environ.get('AGENSH_RUN_CONTROL_FILE', '/run/agensh/control/run.json'))
-        control = json.loads(control_path.read_text()) if control_path.is_file() else {}
-        turn_state.configure_identity(identity, os.environ['GITEA_HOST'], control.get('mattermost'))
+        turn_state.configure_identity(identity, os.environ['GITEA_HOST'])
         if not resumed and current.exists():
             turn_state.refresh_repository(os.environ['GITEA_HOST'], os.environ['GITEA_ORG'],
                                           (os.environ.get('REPOS') or 'main').split(',')[0].strip() or 'main')
             # A checkout rooted at /work may itself track AGENTS.md or MCP
             # config. Keep the system role and ready credentials authoritative.
-            turn_state.configure_identity(identity, os.environ['GITEA_HOST'], control.get('mattermost'))
+            turn_state.configure_identity(identity, os.environ['GITEA_HOST'])
         if harness_setup:
             subprocess.run(harness_setup, check=True, timeout=120)
         if Path(workspace) != Path(CONFIG_ROOT):
             install_instructions(os.environ['AGENT_HARNESS'], Path(CONFIG_ROOT) / 'AGENTS.md')
         if not resumed:
             update_manifest(turn, identity={key: identity[key] for key in
-                ('worker', 'username', 'gitea_id', 'mattermost_id')})
+                ('worker', 'username', 'gitea_id')})
         identity_stale = False
     own_directory(turn_state.home / '.turn-tmp', _drop_uid, _drop_gid)
     # A resumed connection appends to its generation's traces.
@@ -443,7 +441,7 @@ def serve_connection(client_sock, peer_id):
             client_sock.close()
             return
         identity, turn, resumed, traces = session
-        child_env.update(GITEA_TOKEN=identity['gitea_token'], MATTERMOST_TOKEN=identity['mattermost_token'],
+        child_env.update(GITEA_TOKEN=identity['gitea_token'],
                          WORKER_ACCOUNT=identity['username'], ACP_TURN_ID=turn.name)
         retire_marker = Path(sock_path).parent / (turn.name + '.retire.json')
         child_env['TMPDIR'] = str(Path(os.environ['HOME']) / '.turn-tmp')

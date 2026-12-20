@@ -2,21 +2,26 @@
 
 FastAPI service for the team's reusable findings and work claims. The shared
 context design is inspired by [DeLM](https://github.com/yuzhenmao/DeLM).
-Every admitted gist is appended to MySQL; a recent in-memory view supports
-prompt delivery. The service checks text deterministically, without running
-the verification commands an agent reports.
+The service is the only client of [RelataDB](https://www.relatadb.dev), the project's only database. It
+holds the team's state in memory (the notes, the direct messages, each worker's
+event queue, cursors and session IDs) and records every change; it answers a
+request once the change is durable. Every admitted gist is kept, and a recent
+in-memory view supports prompt delivery. The service checks text
+deterministically, without running the verification commands an agent reports.
 
 | File | Purpose |
 |---|---|
-| `main.py` | HTTP routes, membership checks, persistence, snapshots and notice acknowledgements |
+| `main.py` | HTTP routes, membership checks, snapshots and notice acknowledgements |
+| `relata_store.py` | RelataDB client and the ordered writer: changes are committed in the order they were made, up to 64 to an atomic bundle |
+| `team_state.py` | Notes, direct messages, event queues (pending, sending, sent, with bounded retries), cursors and session IDs, in memory and recorded through the store |
 | `shared_lessons.py` | Recent view, claim expiry, patch replacement/status, deduplication and rendering |
 | `verifier.py` | Normalizes/caps notes and rejects placeholder patch evidence |
-| `gquery.py` | Parses boolean text searches and compiles parameterized SQL |
+| `gquery.py` | Parses boolean text searches and matches notes against them |
 | `unfold.py` | Resolves `G<number>` labels to optional full stored details |
 | `Dockerfile`, `requirements.txt` | Service image and pinned Python dependencies |
 
 The workers' side is [`core/agent/mcp/board.cjs`](../agent/mcp/board.cjs): single-board stdio MCP
-tools for read, write, grep, unfold and worker retirement (`BOARD_IDS` must name exactly one board).
+tools for read, write, send_message, grep, unfold and worker retirement (`BOARD_IDS` must name exactly one board).
 
 `FACT`, `OBSERVED`, `FAIL` and `CLAIM` content is capped at 100 characters;
 `PATCH_SUMMARY` and `SUGGESTION` at 300. A `SUGGESTION` holds a suggested
@@ -31,7 +36,7 @@ author's latest candidate; notes without a label are linked to none. Two notes
 are folded into one (`(x2)`) when their text is the same, or when they name the
 same code anchors (a file with a symbol, line or test, or an error with one of
 those); a test's name alone is no anchor. A note's `detail` is at most 1 MiB, and
-text the database cannot store is refused. MySQL retains all admitted revisions for grep.
+text the database cannot store (invalid UTF-8) is refused. All admitted revisions are retained for grep.
 
 ONBOARD and RETIRE are distinct lifecycle events, retained even when their
 text repeats. The bridge publishes ONBOARD after accounts are ready (once, and
@@ -53,7 +58,9 @@ makes the next character part of a term), and renders it under history headings
 (a claim there may have expired, a summary been replaced). Its default/max return window
 is 500 matches; the response also reports the total match count and truncation.
 `POST /board/{board_id}/note` admits a note (the tools' `board_write` and `retire`);
-`POST /board/{board_id}/lifecycle` writes the board's lifecycle summary for the runner.
+`POST /board/{board_id}/message` sends a direct message from one member to others
+(by worker ID): each gets it inside its current turn, or as its next one (the
+tool is `send_message`). `POST /board/{board_id}/lifecycle` writes the board's lifecycle summary for the runner.
 `GET /board/{board_id}/unfold` retrieves details behind short gists.
 
 Fresh-session snapshots use `fresh=true` to include notes already delivered to
@@ -78,12 +85,18 @@ The `/system/` endpoints are the harness's, for its
 
 | Endpoint | Purpose |
 |---|---|
-| `POST /system/events` | Queues a notice for workers (`SYSTEM_AGENTS`): what a skill presents by direct message. The notice names its kind (required; the skills runtime sends `skill` unless a skill names another, and the board's and the chat's own kinds are refused) and may be bound to one worker account (`raw.worker_account`), so a later generation does not get it, from its router or mid-turn. With `raw.prompt` it is never shown mid-turn: it becomes the worker's next prompt |
+| `POST /system/events` | Queues a notice for workers (`SYSTEM_AGENTS`): what a skill presents by direct message. The notice names its kind (required; the skills runtime sends `skill` unless a skill names another, and the board's own kinds, `dm` and `run_phase`, are refused) and may be bound to one worker account (`raw.worker_account`), so a later generation does not get it, from its router or mid-turn. With `raw.prompt` it is never shown mid-turn: it becomes the worker's next prompt |
+| `POST /system/kickoff` | Starts a worker account's session with its task, as a direct message from the operator bound to that account; sent once per `turn_id` (a repeat answers as the first did) |
+| `GET /system/events/counts` | How many events each agent has in each state, for the runner's status report (internal secret, or the operator inside the container) |
+| `POST /router/{agent}/{operation}` | The router's event queue, cursors and session IDs (the router's `state.ts` is its client; internal secret) |
 | `GET /system/queue/{agent}` | How many events are still to be delivered to the worker's current account: a worker with none, and no turn running, is idle |
 | `GET /system/board/{board}/newest?thread=` | The number of the newest note a worker has on the board: whether a turn left one |
 | `GET /system/board/{board}/entries?after=` | The entries the board received after one, oldest first: they trigger skills (`on board.entry`) |
 
-`MYSQL_DSN` is required. Compose supplies `BOARD_MEMBERS_JSON`, port 8660 and
+`RELATA_URL` is required, with `RELATA_TOKEN_FILE` (or `RELATA_TOKEN`) for the
+node's key; at startup the board waits up to `RELATA_START_SECONDS` (default 120)
+for RelataDB, then loads what it holds. When a change cannot be recorded the
+service exits, and on restart reloads the last durable state. Compose supplies `BOARD_MEMBERS_JSON`, port 8660 and
 `MCP_BOARD`, what the workers' harness puts before the board's tool names
 (`board-` or `mcp__board__`), so that its renders name the board's tools as the
 workers call them; `BOARD_OPERATOR` defaults to `harness`.
@@ -97,6 +110,10 @@ sends) or from a caller inside the board's own container (loopback, as the
 runner's `docker exec` is). Forwarding headers are ignored. A worker therefore
 cannot post as the harness, pin a run phase, or read the operator's view.
 
-**Schema.** Every table is defined in [`core/docker/mysql-init/`](../docker/mysql-init/),
-which MySQL applies to a fresh data directory. The board creates none: at
-startup it replays persisted rows, and exits naming the table if one is missing.
+**Storage.** The state lives in RelataDB tables written by `relata_store.py`
+(a longer text field is stored in pieces) and is read in full at startup.
+
+**Tests.** `core/board-service/tests` runs against a private RelataDB node:
+`RELATA_BIN=<relata binary> python3 -m unittest discover -s core/board-service/tests`.
+`test_router.py` also exercises the router's event store; it needs `ROUTER_DIST`,
+the router's build (`npm run build` in `core/mini-router`).

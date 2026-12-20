@@ -45,7 +45,7 @@ def register_issue_guard(
     def reopen(ctx: SkillContext, note: str) -> None:
         ctx.gitea('PATCH', '/issues/1', {'state': 'open'})
         ctx.gitea('POST', '/issues/1/comments', {'body': note})
-        ctx.chat(note)
+        ctx.board(note, headline='Issue #1 was closed and is open again: the run goes on')
 
     @config.every(
         lambda cfg: cfg.get('issue_guard_every'),

@@ -1,4 +1,4 @@
-/** Durable completion evidence between the ACP turn result and MySQL acknowledgement. */
+/** Durable completion evidence between the ACP turn result and its acknowledgement to the board service. */
 import { randomUUID } from "node:crypto";
 import { mkdir, open, readFile, rename, unlink } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";

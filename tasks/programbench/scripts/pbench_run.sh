@@ -32,7 +32,6 @@ HOURS="${HOURS:-$(env_default HOURS)}"
 HOURS="${HOURS:-$PBENCH_DEFAULT_HOURS}"
 PBENCH_REPO="${PBENCH_REPO:-$(env_default PBENCH_REPO)}"
 AGENSH_WAKE_SCHEDULE="${AGENSH_WAKE_SCHEDULE:-$(env_default AGENSH_WAKE_SCHEDULE)}"
-PBENCH_BRINGUP_SETTLE_S="${PBENCH_BRINGUP_SETTLE_S:-$(env_default PBENCH_BRINGUP_SETTLE_S)}"
 PBENCH_STAGGERED_BRINGUP="${PBENCH_STAGGERED_BRINGUP:-$(env_default PBENCH_STAGGERED_BRINGUP)}"
 KICKOFF_WAIT_MS="${KICKOFF_WAIT_MS:-$(env_default KICKOFF_WAIT_MS)}"
 
@@ -173,22 +172,16 @@ ORG_NAME="$(profile_required ORG_NAME)" || exit 1
 PROFILE_DATA_DIR="$DATA_ROOT/$PROFILE"
 # The same test as the launcher's and the chain's: an empty directory is not leftover state.
 if [ -e "$PROFILE_DATA_DIR" ] && { [ ! -d "$PROFILE_DATA_DIR" ] || [ -n "$(sudo ls -A "$PROFILE_DATA_DIR" 2>/dev/null)" ]; }; then
-    die "$PROFILE_DATA_DIR is not empty — leftover state from a prior run would leak into this one (acp_session_id, gitea repo, mattermost history). Run \`make -C tasks/programbench/scripts clean PROFILE=$PROFILE\` first."
+    die "$PROFILE_DATA_DIR is not empty — leftover state from a prior run would leak into this one (acp_session_id, gitea repo, board history). Run \`make -C tasks/programbench/scripts clean PROFILE=$PROFILE\` first."
 fi
-# The stack's board and task channel: the profile's BOARD_ID and CHANNEL_NAME, else ProgramBench's.
-stack_names="$(python3 "$SCRIPTS/pbench_profile.py" stack --profile "$ENV_FILE")" || die "cannot read the board and channel of $ENV_FILE"
+# The stack's board: the profile's BOARD_ID, else ProgramBench's.
+stack_names="$(python3 "$SCRIPTS/pbench_profile.py" stack --profile "$ENV_FILE")" || die "cannot read the board of $ENV_FILE"
 eval "$stack_names"
 
 EDGE_PORT="$(profile_required EDGE_HTTP_PORT)" || exit 1
 GITEA_ADMIN_USER="$(profile_required GITEA_ADMIN_USER)" || exit 1
 GITEA_ADMIN_PASSWORD="$(profile_required GITEA_ADMIN_PASSWORD)" || exit 1
 
-EDGE_MM_PORT="$(profile_required EDGE_MM_PORT)" || exit 1
-MATTERMOST_ADMIN_USER="$(profile_required MATTERMOST_ADMIN_USER)" || exit 1
-MATTERMOST_ADMIN_PASSWORD="$(profile_required MATTERMOST_ADMIN_PASSWORD)" || exit 1
-MATTERMOST_TEAM_NAME="$(env_default MATTERMOST_TEAM_NAME)"
-MATTERMOST_TEAM_NAME="${MATTERMOST_TEAM_NAME:-$ORG_NAME}"
-MM_BASE="http://localhost:${EDGE_MM_PORT}"
 TEAM_REPO_URL="http://localhost:${EDGE_PORT}/${ORG_NAME}/${REPO}.git"
 
 team_git() {
@@ -261,7 +254,7 @@ for b in boards:
 }
 
 quiesce_agents() {
-    # Stop routers/CI first, then let workers archive while Gitea/MySQL stay up.
+    # Stop routers/CI first, then let workers archive while Gitea and the board stay up.
     local proj="agensh-$PROFILE"
     local ids agents
     ids=$(sudo docker ps -q \
@@ -277,7 +270,7 @@ quiesce_agents() {
             --filter "label=com.docker.compose.project=$proj" \
             --filter "name=agent-worker" 2>/dev/null | sort -u)
     if [ -n "$agents" ]; then
-        log "quiesce: saving worker sessions for $proj (up to 600s; gitea/mysql stay up)"
+        log "quiesce: saving worker sessions for $proj (up to 600s; gitea and the board stay up)"
         sudo docker stop -t 600 $agents >/dev/null 2>&1 \
             || log "WARN: some workers did not stop cleanly for $proj"
     fi
@@ -375,115 +368,12 @@ curl_cfg() {   # curl_cfg NAME VALUE: one line of a curl config
     value="${value//\"/\\\"}"
     printf '%s = "%s"\n' "$1" "$value"
 }
-mm_curl() { curl -K <(curl_cfg header "Authorization: Bearer $MM_ADMIN_TOKEN") "$@"; }
-
-MM_ADMIN_TOKEN=""
-mm_login() {
-    [ -n "$MM_ADMIN_TOKEN" ] && return 0
-    [ -n "$EDGE_MM_PORT" ] || { log "WARN: EDGE_MM_PORT unset; MM drive disabled"; return 1; }
-    MM_ADMIN_TOKEN=$(PASSWORD="$MATTERMOST_ADMIN_PASSWORD" jq -nc --arg u "$MATTERMOST_ADMIN_USER" \
-            '{login_id:$u, password:env.PASSWORD}' \
-        | curl -sS -i --data-binary @- "${MM_BASE}/api/v4/users/login" \
-        | awk -F': ' '/^[Tt]oken:/ {gsub(/\r/,""); print $2; exit}')
-    [ -n "$MM_ADMIN_TOKEN" ] || { log "WARN: mattermost admin login failed; MM drive disabled"; return 1; }
-    return 0
-}
-mm_user_id() {
-    mm_login || return 1
-    mm_curl -sS --max-time 30 \
-        "${MM_BASE}/api/v4/users/username/$1" \
-        | jq -r 'select(.status_code == null) | .id // empty'
-}
-mm_post() {
-    mm_login || return 1
-    mm_curl -fsS --max-time 30 -H 'Content-Type: application/json' \
-        -X POST -d "$(jq -nc --arg c "$1" --arg m "$2" '{channel_id:$c, message:$m}')" \
-        "${MM_BASE}/api/v4/posts" >/dev/null 2>&1
-}
-
-mm_dm_channel() {
-    local user="$1"
-    mm_login || return 1
-    local me_id user_id
-    me_id="$(mm_user_id "$MATTERMOST_ADMIN_USER")" || return 1
-    user_id="$(mm_user_id "$user")" || return 1
-    [ -n "$me_id" ] && [ -n "$user_id" ] || return 1
-    local ch
-    ch=$(mm_curl -sS --max-time 30 -H 'Content-Type: application/json' \
-        -X POST -d "[\"$me_id\",\"$user_id\"]" \
-        "${MM_BASE}/api/v4/channels/direct" | jq -r '.id // empty')
-    [ -n "$ch" ] || return 1
-    printf '%s' "$ch"
-}
-
-TASK_CHANNEL_ID=""
-MM_TEAM_ID=""
-mm_ensure_task_channel() {
-    mm_login || return 1
-    local team_id
-    team_id=$(mm_curl -sS \
-        "${MM_BASE}/api/v4/teams/name/${MATTERMOST_TEAM_NAME}" | jq -r 'select(.status_code == null) | .id // empty')
-    if [ -z "$team_id" ]; then
-        log "MM team ${MATTERMOST_TEAM_NAME} missing; creating it"
-        team_id=$(mm_curl -sS -H 'Content-Type: application/json' \
-            -X POST -d "$(jq -nc --arg n "$MATTERMOST_TEAM_NAME" \
-                '{name:$n, display_name:$n, type:"O"}')" \
-            "${MM_BASE}/api/v4/teams" | jq -r '.id // empty')
-        [ -n "$team_id" ] || { log "WARN: could not create MM team"; return 1; }
-    fi
-    local admin_id; admin_id=$(mm_user_id "$MATTERMOST_ADMIN_USER") || true
-    local n_workers
-    n_workers="$(env_default PBENCH_WORKERS_PER_TEAM)"
-    [[ "$n_workers" =~ ^[1-9][0-9]*$ ]] || { log "WARN: PBENCH_WORKERS_PER_TEAM is not set in .env.$PROFILE"; return 1; }
-    local extra_team_members=()
-    local wi
-    for wi in $(seq 1 "$n_workers"); do
-        extra_team_members+=("${ORG_NAME}-worker${wi}")
-    done
-    local m agent
-    [ -n "$admin_id" ] && mm_curl -sS -H 'Content-Type: application/json' \
-        -X POST -d "$(jq -nc --arg t "$team_id" --arg u "$admin_id" '{team_id:$t, user_id:$u}')" \
-        "${MM_BASE}/api/v4/teams/${team_id}/members" >/dev/null 2>&1 || true
-    for agent in "${extra_team_members[@]}"; do
-        m=$(mm_user_id "$agent") || true
-        [ -n "$m" ] && mm_curl -sS -H 'Content-Type: application/json' \
-            -X POST -d "$(jq -nc --arg t "$team_id" --arg u "$m" '{team_id:$t, user_id:$u}')" \
-            "${MM_BASE}/api/v4/teams/${team_id}/members" >/dev/null 2>&1 || true
-    done
-    local chan_name="$CHANNEL_NAME"
-    local ch
-    ch=$(mm_curl -sS \
-        "${MM_BASE}/api/v4/teams/${team_id}/channels/name/${chan_name}" \
-        | jq -r 'select(.status_code == null) | .id // empty')
-    if [ -z "$ch" ]; then
-        ch=$(mm_curl -sS -H 'Content-Type: application/json' \
-            -X POST -d "$(jq -nc --arg t "$team_id" --arg n "$chan_name" \
-                '{team_id:$t, name:$n, display_name:($n | gsub("-"; " ")), type:"P"}')" \
-            "${MM_BASE}/api/v4/channels" | jq -r '.id // empty')
-        [ -n "$ch" ] || { log "WARN: could not create MM task channel"; return 1; }
-    fi
-    local uid code
-    for agent in "${extra_team_members[@]}"; do
-        uid=$(mm_user_id "$agent") || true
-        [ -n "$uid" ] || { log "WARN: no MM user id for $agent"; continue; }
-        code=$(mm_curl -sS -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' \
-            -X POST -d "$(jq -nc --arg u "$uid" '{user_id:$u}')" \
-            "${MM_BASE}/api/v4/channels/${ch}/members" 2>/dev/null || echo 000)
-        case "$code" in
-            2*) ;;
-            *) log "WARN: MM channel join failed for $agent (http=$code)" ;;
-        esac
-    done
-    TASK_CHANNEL_ID="$ch"
-    MM_TEAM_ID="$team_id"
-    printf '%s %s' "$team_id" "$ch"
-}
 
 task_brief() {
     local tpl="$TASK_PROMPTS/task_brief.txt"
     [ ! -f "$PROFILE_DATA_DIR/skills/shared/prompts/task_brief.txt" ] || tpl="$PROFILE_DATA_DIR/skills/shared/prompts/task_brief.txt"
     render_prompt "$tpl" \
-        TASK="$TASK" REPO="$REPO" MM_TEAM_ID="$MM_TEAM_ID" TASK_CHANNEL_ID="$TASK_CHANNEL_ID"
+        TASK="$TASK" REPO="$REPO"
 }
 
 WAKE_STAGGERS=()
@@ -494,22 +384,9 @@ load_wake_staggers() {
     read -r -a WAKE_STAGGERS <<< "$planned" || true
 }
 
-prepare_worker_dirs() {
-    # The router writes group messages into the worker's HOME, which the worker (UID 10000) owns.
-    local wname="$1"
-    local msg_dir="$PROFILE_DATA_DIR/agents/$wname/home/group-messages"
-    mkdir -p "$msg_dir" 2>/dev/null \
-        || sudo install -d -o 10000 -g 10000 "$msg_dir" 2>/dev/null \
-        || true
-    if [ -d "$msg_dir" ]; then
-        sudo chown 10000:10000 "$PROFILE_DATA_DIR/agents/$wname" "$PROFILE_DATA_DIR/agents/$wname/home" "$msg_dir" 2>/dev/null || true
-    fi
-}
-
 start_agent_containers() {
     # Returns 1 when the worker's containers could not be started before the run's deadline.
     local wi="$1" wname="$2" out try=1
-    prepare_worker_dirs "$wname"
     until out="$(pmake start PROFILE="$PROFILE" UP_FLAGS=--no-deps \
             SERVICES="agent-worker${wi} mini-router-worker${wi}" 2>&1)"; do
         [ "$(date +%s)" -lt "$RUN_DEADLINE" ] \
@@ -524,10 +401,10 @@ start_agent_containers() {
 
 kickoff_wait_ms() {
     # How long a worker's router holds other events for the kickoff (KICKOFF_WAIT_MS): the time from the
-    # start of its container to its direct message, with room for a slow start and the message's retries.
-    local workers="$1" seconds="${PBENCH_BRINGUP_SETTLE_S:-20}" margin=300
+    # start of its container to its kickoff, with room for a slow start and the kickoff's retries.
+    local workers="$1" seconds=0 margin=300
     if [ "${PBENCH_STAGGERED_BRINGUP:-1}" != "1" ]; then
-        # Every router starts at once, and the last worker's message comes a whole ramp later.
+        # Every router starts at once, and the last worker's kickoff comes a whole ramp later.
         seconds="$(wake_schedule ramp "$workers")" || die "AGENSH_WAKE_SCHEDULE='$AGENSH_WAKE_SCHEDULE' is not a wake schedule"
         margin=$(( margin + 2 * workers ))
     fi
@@ -535,17 +412,17 @@ kickoff_wait_ms() {
 }
 
 wake_worker() {
-    # One worker's wake: its containers, the time its router needs to connect, then the kickoff by
-    # direct message. Each wake runs beside the others, so a slow start does not stretch the ramp.
+    # One worker's wake: its containers, then the kickoff, which the identity service sends it through the
+    # board (core/secret-service). Each wake runs beside the others, so a slow start does not stretch the ramp.
     # Until the kickoff arrives the router holds everything else, so a kickoff that fails is retried.
-    local wi="$1" wname="${ORG_NAME}-worker$1" dmch try
+    local wi="$1" wname="${ORG_NAME}-worker$1" service try
     if [ "${PBENCH_STAGGERED_BRINGUP:-1}" = "1" ]; then
         start_agent_containers "$wi" "$wname" || return 1
-        sleep "${PBENCH_BRINGUP_SETTLE_S:-20}"
     fi
     for try in 1 2 3; do
-        dmch="$(mm_dm_channel "$wname" 2>/dev/null)" || dmch=""
-        if [ -n "$dmch" ] && mm_post "$dmch" "$KICKOFF"; then
+        service="$(sudo docker ps -q --filter "label=com.docker.compose.project=agensh-$PROFILE" \
+            --filter "label=com.docker.compose.service=secret-service" 2>/dev/null)" || service=""
+        if [ -n "$service" ] && sudo docker exec "$service" python /app/main.py wake "$wname" >/dev/null 2>&1; then
             log "woke $wname"
             return 0
         fi
@@ -575,7 +452,7 @@ wake_team() {
     WAKE_PIDS=()
     woke="$(find "$wake_dir" -type f | wc -l)"
     rm -rf "$wake_dir"
-    # The kickoff reaches workers only by direct message; issue #1 is the task's record.
+    # The kickoff reaches workers only through the board; issue #1 is the task's record.
     [ "$woke" -gt 0 ] || die "no worker was woken (0/$n_workers)"
     if [ "$woke" -lt "$n_workers" ]; then
         log "ERROR: wake incomplete: $woke/$n_workers agents"
@@ -646,12 +523,6 @@ seed_team_repository() {
 push_seed_and_drive() {
     seed_team_repository "$(cat "$OUT_DIR/$TASK/.seed_path")"
 
-    local _mm
-    _mm="$(mm_ensure_task_channel)" || die "could not prepare the Mattermost team and its task channel"
-    MM_TEAM_ID="${_mm%% *}"
-    TASK_CHANNEL_ID="${_mm##* }"
-    mm_login || die "Mattermost admin login failed; no worker can be woken"
-
     # Charge activation time to the shared wall-clock budget, starting before ramp-up.
     PBENCH_RUN_T0=$(date +%s)
     export PBENCH_RUN_T0
@@ -661,7 +532,7 @@ push_seed_and_drive() {
     # the harness does around the workers' loop (skills/README.md). The profile names them (PBENCH_SKILLS).
     RUN_CONFIG="$(python3 "$SCRIPTS/pbench_skills.py" --profile "$PROFILE" \
         --start-ms "$AGENSH_RUN_START_MS" --seconds "$(run_budget_seconds)" --reference "$BIN_PATH" \
-        --mm-team-id "$MM_TEAM_ID" --task-channel-id "$TASK_CHANNEL_ID" --repo "$REPO")" \
+        --repo "$REPO")" \
         || die "could not configure the run's clock and skills"
     # What a worker's session begins with, before the task issue is opened or a worker starts: the
     # workers' role and the kickoff (the worker skill's), what the run's skills tell the workers, and
@@ -671,12 +542,10 @@ push_seed_and_drive() {
         || die "could not export the workers' role, the kickoff and the skill briefs"
 
     local brief; brief="$(task_brief)"
-    KICKOFF="$(render_prompt "$PROFILE_DATA_DIR/skills/shared/prompts/kickoff.txt" TASK_BRIEF="$brief")"
-    # The brief as given: the identity service wakes a replacement worker with it (issue #1 can be edited).
+    # The brief as given: the identity service wakes every worker with it (issue #1 can be edited).
     printf '%s\n' "$brief" > "$PROFILE_DATA_DIR/control/task_brief.md" || die "cannot record the task brief"
 
-    # Issue #1 is the task's record: the role prompt points workers at it, and a replacement worker's
-    # first message is its body.
+    # Issue #1 is the task's record: the role prompt points workers at it.
     log "opening task issue (no assignee; peers self-select)"
     local issue_try
     for issue_try in 1 2 3; do
@@ -689,7 +558,7 @@ push_seed_and_drive() {
             break
         fi
         if [ "$issue_try" -ge 3 ]; then
-            log "ERROR: could not open the task issue; a replacement worker will find no task brief in issue #1"
+            log "ERROR: could not open the task issue; workers will find no task brief in issue #1"
             break
         fi
         sleep 5
@@ -698,7 +567,7 @@ push_seed_and_drive() {
     local n_workers_wake wi
     n_workers_wake="$(env_default PBENCH_WORKERS_PER_TEAM)"
     [[ "$n_workers_wake" =~ ^[1-9][0-9]*$ ]] || die "PBENCH_WORKERS_PER_TEAM is not set in .env.$PROFILE"
-    log "waking $n_workers_wake agents by DM: $WAKE_DESCRIBED"
+    log "waking $n_workers_wake agents: $WAKE_DESCRIBED"
     # The routers take this from the runner (tasks/programbench/scripts/Makefile forwards it) unless the profile sets it.
     export KICKOFF_WAIT_MS="${KICKOFF_WAIT_MS:-$(kickoff_wait_ms "$n_workers_wake")}"
     [[ "$KICKOFF_WAIT_MS" =~ ^[0-9]+$ ]] || die "KICKOFF_WAIT_MS='$KICKOFF_WAIT_MS' must be a whole number of milliseconds"
@@ -708,7 +577,6 @@ push_seed_and_drive() {
     if [ "${PBENCH_STAGGERED_BRINGUP:-1}" != "1" ]; then
         local worker_services=""
         for wi in $(seq 1 "$n_workers_wake"); do
-            prepare_worker_dirs "${ORG_NAME}-worker${wi}"
             worker_services+=" agent-worker${wi} mini-router-worker${wi}"
         done
         pmake start PROFILE="$PROFILE" UP_FLAGS=--no-deps SERVICES="$worker_services" \

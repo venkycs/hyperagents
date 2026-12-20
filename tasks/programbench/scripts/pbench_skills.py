@@ -2,7 +2,7 @@
 """Prepare a ProgramBench run's clock (control/run.json) and skills configuration (skills/run.json).
 
     pbench_skills.py --profile P --start-ms MS --seconds S --reference BIN \
-        [--mm-team-id ID --task-channel-id ID] [--repo NAME] [--docker "sudo -n docker"]
+        [--repo NAME] [--docker "sudo -n docker"]
     pbench_skills.py --profile P --check        check the profile's skill config, what it begins a worker's
                                                 session with and the wake ramp, and print the active groups
     pbench_skills.py --profile P --export DIR   write what the profile's skills begin a worker's session with
@@ -63,7 +63,7 @@ def agent_environment(values):
     return environment
 
 
-def run_config(profile, values, start_ms, seconds, reference, channel=None, repository='main', docker=('sudo', '-n', 'docker')):
+def run_config(profile, values, start_ms, seconds, reference, repository='main', docker=('sudo', '-n', 'docker')):
     org = values['ORG_NAME']
     config_file = (values.get('SKILL_CONFIG') or DEFAULT_CONFIG_FILE).strip() or DEFAULT_CONFIG_FILE
     params_raw = values.get('SKILL_PARAMS', '').strip()
@@ -79,7 +79,6 @@ def run_config(profile, values, start_ms, seconds, reference, channel=None, repo
         org=org,
         repository=repository,
         board=stack_names(values)['BOARD_ID'],
-        channel=channel or None,
         workers=[f'{org}-worker{number}' for number in range(1, int(values['PBENCH_WORKERS_PER_TEAM']) + 1)],
         docker=list(docker),
         prompts=['tasks/programbench/prompts'],
@@ -136,8 +135,6 @@ def main():
     parser.add_argument('--start-ms', type=int)
     parser.add_argument('--seconds', type=int)
     parser.add_argument('--reference', help='the staged reference program')
-    parser.add_argument('--mm-team-id', help="the workers' Mattermost team, for their role prompts")
-    parser.add_argument('--task-channel-id', help='the task channel')
     parser.add_argument('--repo', default='main')
     parser.add_argument('--docker', default='sudo -n docker')
     args = parser.parse_args()
@@ -169,12 +166,10 @@ def main():
         data / 'control/run.json',
         args.start_ms,
         args.seconds,
-        dict(team_id=args.mm_team_id, channel_id=args.task_channel_id)
-        if args.mm_team_id and args.task_channel_id else None,
     )
     config = run_config(
         args.profile, values, args.start_ms, args.seconds, args.reference,
-        args.task_channel_id, args.repo, shlex.split(args.docker),
+        args.repo, shlex.split(args.docker),
     )
     # Fail fast before any worker starts if the skill config or params are invalid.
     try:

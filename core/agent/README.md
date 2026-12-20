@@ -163,15 +163,14 @@ A skill's standalone agent has no team account and no MCP servers.
 
 | File | Purpose |
 |---|---|
-| `config/mcp.json.tmpl` | Stdio Gitea, Mattermost and board servers, rendered to `/work/.mcp.json` |
+| `config/mcp.json.tmpl` | Stdio Gitea and board servers, rendered to `/work/.mcp.json` |
 | `config/mcp_allowed_tools.json` | Model-visible allowlist enforced by the notice wrapper |
 | `config/mcp_deny_tools.json` | Native client exclusions for Copilot, Pi and Codex |
 | `config/mcp_tool_metadata.json` | Reviewed description overrides for retained tools |
 
 The entrypoint substitutes credentials, converts MCP timeouts to numbers and
 omits the board server when `BOARD_SERVICE_URL` is unset. The bridge installs
-ready credentials and concrete
-Mattermost IDs for each worker generation. Server commands use
+ready credentials for each worker generation. Server commands use
 the private `${AGENT_NODE}` runtime. Copilot applies permission denials and
 model-visible exclusions; Pi marks excluded tools `hidden` and retained tools
 `direct`; Codex uses each MCP server's `disabled_tools` list. The wrapper also
@@ -184,8 +183,10 @@ not copy): with an OpenAI Responses gateway, Copilot 1.0.122 sends the search's
 items back with a null `call_id`, which the gateway refuses, so every later
 request of the session fails. Claude Code's tool search is off as well
 (`ENABLE_TOOL_SEARCH=false`).
-The policy keeps 13 Gitea, 12 Mattermost and 5 board tools (`board_read`,
-`board_write`, `board_grep`, `board_unfold` and `retire`). Description overrides
+The policy keeps 13 Gitea and 6 board tools (`board_read`, `board_write`,
+`board_grep`, `board_unfold`, `retire` and `send_message`, which sends a direct
+message to a peer by worker ID: it reaches the peer in its current turn, or
+starts its next). Description overrides
 leave parameter schemas intact. An override names where the server puts the
 description, or the places its releases put it (`paths`: the same server puts a
 parameter's description inside `anyOf` or beside it, depending on the image's
@@ -201,7 +202,7 @@ script prints it, which most scripts do whole (`text(await tools...)`).
 The model sees each tool under its harness's name: `board-board_write` under
 Copilot, `mcp__board__board_write` under Claude Code, Pi and Codex
 (`mcp_tool_prefix` in `harness_config.py`). The entrypoint exports each server's
-prefix (`MCP_BOARD`, `MCP_GITEA`, `MCP_MATTERMOST`) and fills it into the role
+prefix (`MCP_BOARD`, `MCP_GITEA`) and fills it into the role
 prompt; each MCP server gets its own as `MCP_TOOL_PREFIX`, with which the
 wrapper names sibling tools in the servers' descriptions and the board server
 names its tools in its own texts. The board service names them in its renders

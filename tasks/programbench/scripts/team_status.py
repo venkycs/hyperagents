@@ -94,20 +94,15 @@ def board_counts(services, board_id):
 
 
 def event_counts(services):
-    mysql = services.get('mysql', {}).get('name')
-    if not mysql:
-        return None, 'mysql not found'
-    # The container has its root password in its own environment: none is put on a command line here.
-    out, error = run([*DOCKER, 'exec', mysql, 'sh', '-c',
-                      'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -N -B -uroot -D agensh -e '
-                      '"SELECT agent, state, COUNT(*) FROM events GROUP BY agent, state"'])
-    if out is None:
-        return None, error
-    counts = {}
-    for line in out.splitlines():
-        agent, state, count = line.split('\t')
-        counts.setdefault(agent, {})[state] = int(count)
-    return counts, None
+    board = services.get('board-service', {}).get('name')
+    if not board:
+        return None, 'board-service not found'
+    # The container has the internal secret in its own environment: none is put on a command line here.
+    code = ('import json,os,urllib.request\n'
+            'r=urllib.request.Request("http://127.0.0.1:8660/system/events/counts",'
+            'headers={"X-Internal-Auth":os.environ["SECRET_SERVICE_INTERNAL_AUTH"]})\n'
+            'print(json.dumps(json.load(urllib.request.urlopen(r,timeout=10))["counts"]))')
+    return exec_python(board, code)
 
 
 def last_activity(agent_dir, harness):

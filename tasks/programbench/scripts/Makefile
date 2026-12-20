@@ -41,7 +41,7 @@ COMPOSE ?= python3 $(ROOT)/core/scripts/compose.py --sudo "$(SUDO)" --forward PB
             --project-name $(PROJECT) --env-file $(ENV_FILE)
 
 .PHONY: help up start down logs ps build pull rebuild clean check-env require-profile \
-        prep-mm-dirs prep-skills-dirs prep-role render compose-file compose-services compose-config
+        prep-skills-dirs prep-role render compose-file compose-services compose-config
 
 help:
 	@printf '%s\t%s\n' \
@@ -79,7 +79,7 @@ compose-file: require-profile
 SERVICES ?=
 UP_FLAGS ?=
 
-up: prep-skills-dirs prep-role prep-mm-dirs render
+up: prep-skills-dirs prep-role render
 	$(COMPOSE) up -d --build $(UP_FLAGS) $(SERVICES)
 
 # The runner starts each worker and its router this way, many at a time on a large team: the stack
@@ -108,11 +108,6 @@ prep-skills-dirs: require-profile
 prep-role: prep-skills-dirs
 	@test -s $(DATA_DIR)/skills/shared/prompts/agents.md \
 	    || python3 $(ROOT)/tasks/programbench/scripts/pbench_skills.py --profile $(PROFILE) --export $(DATA_DIR)/skills/shared
-
-# Mattermost writes its host-mounted directories as container UID/GID 2000.
-prep-mm-dirs: require-profile
-	@$(SUDO) mkdir -p $(DATA_DIR)/mattermost/data $(DATA_DIR)/mattermost/logs $(DATA_DIR)/mattermost/config $(DATA_DIR)/mattermost/plugins
-	@$(SUDO) chown -R 2000:2000 $(DATA_DIR)/mattermost
 
 # With the stack's anonymous volumes, and the workers of a team rendered larger than the profile is now.
 down: render

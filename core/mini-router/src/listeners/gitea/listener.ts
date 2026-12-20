@@ -82,7 +82,7 @@ export class GiteaListener {
     const next = advanceCursor(since, { items, maxUpdatedAt });
     let inserted = 0;
     for (const u of uems) {
-      const id = await state.ingest(u, observed);
+      const id = await state.ingest(u);
       if (id !== null) inserted++;
     }
     if (next) await state.setCursor(agent, "gitea", next);

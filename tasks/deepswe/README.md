@@ -1,6 +1,6 @@
 # Agensh on DeepSWE-Hard
 
-This runner keeps Agensh's Gitea, Mattermost, shared context, and equal-peer
+This runner keeps Agensh's Gitea, shared context, and equal-peer
 collaboration. One team submits one integrated patch from Gitea `main`; nothing
 is committed on a worker's behalf. The patch and its Git tree are frozen before
 shutdown. One worker is a team of one: it runs on the same stack as a larger
@@ -24,10 +24,10 @@ end-to-end walkthrough in [REPRODUCE.md](../../REPRODUCE.md#4-part-ii-deepswe-ha
 | Submission | One committed patch per run, including binary changes |
 
 Once the services are ready, the runner opens Gitea issue #1 with the task brief,
-starts the clock and writes the run's clock and Mattermost IDs to
+starts the clock and writes the run's clock to
 `data/control/run.json`. It then starts each worker and its router in turn,
-waits for both to be healthy and sends that worker the kickoff (`New task. ` and
-the brief) by direct message, at least the run's stagger (`wake_schedule`, below)
+waits for both to be healthy and has the board send that worker the kickoff (`New task. ` and
+the brief) as a direct message, at least the run's stagger (`wake_schedule`, below)
 after the previous worker's start, so the ramp is inside the budget. A worker that
 retires is replaced by a new session on a new account, whose first message is the
 same kickoff with the brief the runner recorded (issue #1's body only when there is no record); no session is replaced in the last 15 minutes, and a replacement that
@@ -40,10 +40,9 @@ harness failure keeps the session.
 A team gets no idle nudges or continuation prompts and does not stop early: it
 idles between event-driven turns until the deadline. Reminders at 15 and 5
 minutes remaining are pinned on the shared board by the `deadline` skill and
-start a turn for any idle worker. Mattermost notices reach agents untruncated.
+start a turn for any idle worker.
 These policies are recorded in `runtime.json`. Agent and model settings are
-identical across team sizes, and every team has its task channel
-(`deepswe-task`), whatever its size.
+identical across team sizes.
 
 ### Options (off by default)
 
@@ -131,7 +130,7 @@ rests on in the task or in what the repository already does) and `files/`, the
 test files it needs. A tester is an agent of the skill: one harness session in a
 container of its own, with the task's repository at the base commit in `/app`,
 the task's text, and a network on which the model proxy is the only service. It
-has no account, cannot reach the team's repository, board or chat, and never
+has no account, cannot reach the team's repository or board, and never
 sees the workers' `main`. Its texts are the tester skill's, with DeepSWE's parts
 of them in [`prompts/tester/`](prompts/tester/). With `racers` above 1, that many testers
 write at the same time, each from its own angle, and a judge makes one suite of
@@ -196,7 +195,7 @@ usage entry; `summary.json` lists their cost per attempt as `skills_cost_usd`.
 | `attempt.py` | `TeamAttempt`: one team on one task. Renders the stack from the compose profile, brings up the services, seeds the repository, starts the clock and the skill runtime, wakes the workers on the ramp, pins the submission at the deadline, collects usage and tears down. One worker is a team of one |
 | `campaign.py` | Staggered chains of attempts, with grading overlapping inference |
 | `networks.py` | Private subnets for the stacks that run side by side |
-| `services.py` | A minimal JSON client for the team's Gitea and Mattermost, with diagnostics that never hold a credential |
+| `services.py` | A minimal JSON client for the team's Gitea, with diagnostics that never hold a credential |
 | `evaluate.py`, `grading.py`, `harbor.py` | Grading one frozen patch per attempt through pinned Harbor (`harbor.py` replays it to the official verifier, with no model calls): once per submission, one grading at a time, errored gradings repeated |
 | `state.py` | An attempt's state (`pending`, `running`, `exported`, `failed`, `interrupted`) and the rows a report is made of: only an attempt that finished and was graded has a result |
 | `usage.py` | Token usage and cost from the harnesses' session logs and the model proxy's log |
@@ -272,8 +271,7 @@ session with (the role with DeepSWE's parts in it, `prompts/agents.md`, the
 kickoff, `prompts/kickoff.txt`, and the skills' briefs, `briefs.md`). Review them
 before inference. The runner puts `worker/` where the attempt's skills share their
 files (`/opt/skills/prompts/agents.md` in a worker), each worker's container
-mounts the brief, its entrypoint puts the two together, and the bridge fills the
-Mattermost team and channel IDs into it.
+mounts the brief, its entrypoint puts the two together.
 The kickoff is the worker skill's `New task. ${TASK_BRIEF}`, unless the skill
 config changes it, and reaches each worker only by direct message. Planned copies
 remain unchanged; the run checks them against the plan's hashes before it starts,
@@ -322,7 +320,7 @@ it and its router are healthy and at least the wake schedule's stagger after its
 start (by default 30 seconds in the first hour of the ramp, 3 after it), so the
 ramp is charged to the shared budget and later
 workers start with earlier workers' claims on the board. Each team's coordination services
-(Gitea, Mattermost, MySQL, board, identity service, model proxy) consume host
+(Gitea, RelataDB, board, identity service, model proxy) consume host
 resources besides its workers', also for a team of one. Each job shares one
 external network for its model proxies, while every attempt has separate private
 networks.

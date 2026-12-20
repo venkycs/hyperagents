@@ -15,7 +15,7 @@ python3 core/tools/gen_compose_prod.py --benchmark programbench \
 
 - `--benchmark` names a directory of `tasks/` with a `compose_profile.py`. Its `PROFILE` dict says
   what the benchmark adds to the neutral stack (`DEFAULT_PROFILE` in the generator lists the
-  fields): the board and channel names, the benchmark brief that every worker mounts at
+  fields): the board name, the benchmark brief that every worker mounts at
   `/opt/agensh/prompts/` (the role is the run's skills', which write it where they share their
   files: `/opt/skills/prompts/agents.md`), more worker mounts and
   environment, a worker entrypoint, whether there is a CI runner, fixed subnets, and where the
@@ -26,18 +26,19 @@ python3 core/tools/gen_compose_prod.py --benchmark programbench \
   resolves the network per run writes, outranks it), `AGENSH_MODEL_ROUTE`, `AGENSH_HUMAN` (neither
   a worker's nor an administrator's account), `AGENSH_EVENT_CONTEXT`, `AGENSH_IMPORT_HISTORY`,
   `AGENSH_CI_GATE` with `AGENSH_REQUIRED_CHECKS` (`;`-separated) and `AGENSH_LABELS`,
-  `AGENSH_EXTRA_MOUNTS`, `BOARD_ID`, `CHANNEL_NAME`, `WORKER_MEMORY` and `WORKER_CPUS`. With
+  `AGENSH_EXTRA_MOUNTS`, `BOARD_ID`, `WORKER_MEMORY` and `WORKER_CPUS`. With
   `--env-file`, only the file's values count, not the shell's.
 - Gitea Actions and its runner are there only with `AGENSH_CI_GATE`, and only for a profile that
   allows a runner (`act_runner`; the software project example's does, ProgramBench's and
   DeepSWE's do not). A job is the team's code, run as root in a container of the worker image,
   and a workflow can add Docker options of its own: point `ACT_RUNNER_DOCKER_SOCKET` at a Docker
   daemon of the runner's own (a rootless one, say) rather than the host's, which is the default.
+- The stack's database is RelataDB: `RELATA_IMAGE` (default `openworkbench/relata-db:v3.0.1-rc.4`, public on Docker Hub), `RELATA_ADMIN_TOKEN` (required; profiles generate one, at least 32 characters) and `RELATA_MEMORY_BUDGET_MB` (default 2048). Its data is `<data>/relata`, and the board's key `<data>/relata-key`.
 - Relative paths in the output resolve against `core/docker/`: run Compose with
   `--project-directory core/docker -f <output>`. With `--output` the file is replaced atomically.
 - Every worker mounts this checkout's runtime files over its image's copies, and only its own
   harness's directory, so a run always uses the sources it was launched from.
-- The edge proxy's two ports are published on `127.0.0.1` unless the env file sets `EDGE_BIND`; a
+- The edge proxy's port is published on `127.0.0.1` unless the env file sets `EDGE_BIND`; a
   ProgramBench env file that sets `PBENCH_PUBLIC_PORT` also publishes Gitea on that port on every interface.
 
 Every worker container mounts the run's `<data>/skills/shared` directory at

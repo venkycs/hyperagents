@@ -44,7 +44,9 @@ improvement of **41.64%**.
 
 ## Watch 1,024 agents work together
 
-[![Animated replay of 1,024 agents cooperating through Gitea, Mattermost and shared context](demo/agensh_demo_1024.gif)](https://agens-harness.github.io/project/replay.html)
+[![Animated replay of 1,024 agents cooperating through Gitea, messaging and shared context (recorded from an earlier version of the harness)](demo/agensh_demo_1024.gif)](https://agens-harness.github.io/project/replay.html)
+
+*The replay was recorded from an earlier version of the harness, which used a different chat service and database.*
 
 ## Agensh 1.5
 
@@ -71,8 +73,9 @@ and merge progress in a self-organized manner, repeating until the user’s goal
 is achieved. All workers proceed asynchronously and share progress through the
 infrastructure.
 [Gitea](https://about.gitea.com/) provides the shared workspace,
-[Mattermost](https://mattermost.com/) provides the messaging interface, and the
-shared context mechanism is adapted from [DeLM](https://github.com/yuzhenmao/DeLM).
+the board service provides messaging and the shared context
+(adapted from [DeLM](https://github.com/yuzhenmao/DeLM)), and
+[RelataDB](https://www.relatadb.dev) is the only database.
 We support [Copilot](https://github.com/github/copilot-cli), [Codex](https://github.com/openai/codex),
 [Claude Code](https://github.com/anthropics/claude-code), and [Pi](https://github.com/earendil-works/pi) as underlying single-agent harnesses.
 

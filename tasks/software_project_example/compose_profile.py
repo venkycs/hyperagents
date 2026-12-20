@@ -1,6 +1,6 @@
 """The software project example's part of the team Compose stack (core/tools/gen_compose_prod.py).
 
-The neutral stack (board `team`, channel `team-task`) with what the example pack uses: the brief its
+The neutral stack (board `team`) with what the example pack uses: the brief its
 `prepare` renders for the project (AGENSH_TASK_PROMPTS, written to `<task_out>/compose.env`), the token
 ledger in the profile's data directory (the pack's `evaluate` opens the final-evaluation route there),
 and the Actions runner for its CI gate (setup `ci_gate`, AGENSH_CI_GATE). The runner runs the team's

@@ -31,12 +31,13 @@ FIXED_PASSWORDS = {
     'MYSQL_PASSWORD': 'FixtureMysqlUser0000000000',
     'SECRET_SERVICE_INTERNAL_AUTH': 'FixtureSecretAuth000000000',
     'MATTERMOST_ADMIN_PASSWORD': 'FixtureMattermost000000',
+    'RELATA_ADMIN_TOKEN': 'FixtureRelataAdmin00000000000000000000',
 }
 FIXTURE_ENV = {
     'LLM_UPSTREAM': 'https://gateway.invalid',
     'LLM_UPSTREAM_TOKEN': 'fixture-upstream-credential',
 }
-# Values the runner obtains from Mattermost at launch time.
+# Values the runner of an earlier revision, whose team had a chat, obtained from Mattermost at launch time.
 MM_TEAM_ID = 'fixture-team-id'
 TASK_CHANNEL_ID = 'fixture-channel-id'
 REPO = 'main'
@@ -85,7 +86,8 @@ def mcp_tool_prefixes(harness):
         'render_snapshot_harness_config', Path(__file__).resolve().parents[1] / 'agent/harness_config.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.mcp_tool_prefixes(harness)
+    # An earlier revision's prompts also name the chat's tools.
+    return module.mcp_tool_prefixes(harness) | {'MCP_MATTERMOST': module.mcp_tool_prefix(harness, 'mattermost')}
 
 
 def render_prompt(path, **variables):
@@ -247,10 +249,9 @@ class Snapshot:
             # Mirror core/agent/entrypoint.sh: the role as the run's skills write it (in a revision whose
             # skills carry their own texts; before, the role prompt and the task's fragments of it), then
             # the run's skill briefs (none here: the runner writes them at launch), then the worker's and
-            # the team's variables and the benchmark brief. The bridge fills in the Mattermost IDs for
-            # each session (worker_session.py).
+            # the team's variables and the benchmark brief.
             profile = self.benchmark_profile('programbench')
-            variables |= {'TEAM_WORKERS': str(workers), 'TASK_CHANNEL_NAME': profile['channel'], 'SKILL_BRIEFS': '',
+            variables |= {'TEAM_WORKERS': str(workers), 'TASK_CHANNEL_NAME': profile.get('channel', ''), 'SKILL_BRIEFS': '',
                           'BENCHMARK_BRIEF': self._prompt_file('benchmark_brief.txt').read_text().rstrip('\n')}
             role = self.skill_texts['agents'] if self.skill_texts is not None else None
             if role is None:

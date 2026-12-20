@@ -227,9 +227,6 @@ class SkillContext:
     def dm_all(self, text: str, *, kind: str = 'skill', prompt: bool = False) -> None:
         self.dm(self.workers, text, kind=kind, prompt=prompt)
 
-    def chat(self, text: str) -> bool:
-        return self._runtime.host.post_chat(str(text))
-
     def board(
         self,
         text: str,
@@ -323,13 +320,6 @@ class SkillContext:
                                                                 'description': description[:250]})
             if 200 <= code < 300:
                 posted[head] = [state, description]
-
-    def mattermost(self, method: str, path: str, body: Any = None, *, timeout: float = 30.0) -> tuple[int, Any]:
-        """Call the team's Mattermost REST API (/api/v4 prefix implied)."""
-        raw = str(path)
-        if not raw.startswith('/'):
-            raw = '/' + raw
-        return self._runtime.host.mattermost(method.upper(), raw, body, timeout=timeout)
 
     def usage(self) -> dict[str, Any] | None:
         """Read the egress proxy's live `/usage` snapshot (tokens per worker and totals)."""

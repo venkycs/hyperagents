@@ -14,25 +14,12 @@
     "search_repos",
     "search_users"
   ],
-  "mattermost": [
-    "create_direct_channel",
-    "get_channel",
-    "get_channel_by_name",
-    "get_channel_messages",
-    "get_me",
-    "get_thread",
-    "get_user",
-    "get_user_by_username",
-    "list_my_channels",
-    "list_teams",
-    "post_message",
-    "search_messages"
-  ],
   "board": [
     "board_grep",
     "board_read",
     "board_unfold",
     "board_write",
-    "retire"
+    "retire",
+    "send_message"
   ]
 }

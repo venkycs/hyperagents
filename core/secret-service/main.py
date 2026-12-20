@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # Serve each worker slot's current account to its router and to the harness, and rotate, retire,
-# terminate and reopen accounts (identities.py), on the private service network.
+# wake, terminate and reopen accounts (identities.py), on the private service network.
+# `main.py wake WORKER...`, run in the container, asks the running service to wake those workers.
 # Every request requires X-Internal-Auth except the health endpoint.
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ import re
 import secrets
 import sys
 import json
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 AUTH = os.environ.get("SECRET_SERVICE_INTERNAL_AUTH", "")
@@ -81,7 +83,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         if not self._check_auth():
             return
-        match = re.fullmatch(r'/identities/([A-Za-z0-9._-]{1,64})/(rotate|reopen|terminate)', self.path)
+        match = re.fullmatch(r'/identities/([A-Za-z0-9._-]{1,64})/(rotate|reopen|terminate|wake)', self.path)
         if IDENTITIES is None or match is None:
             self._send(404, b'not found\n')
             return
@@ -108,6 +110,8 @@ class Handler(BaseHTTPRequestHandler):
                 answer = IDENTITIES.rotate(worker, turn_id)
             elif action == 'reopen':
                 answer = dict(worker=worker, reopened=IDENTITIES.reopen(worker))
+            elif action == 'wake':
+                answer = dict(worker=worker, woken=IDENTITIES.wake(worker))
             else:
                 answer = dict(worker=worker, terminating=IDENTITIES.terminate(
                     worker, username, str(body.get('reason') or ''), cancel=bool(body.get('cancel'))))
@@ -116,6 +120,14 @@ class Handler(BaseHTTPRequestHandler):
             self._send(503, f'{action} incomplete; retry\n'.encode())
         else:
             self._send(200, json.dumps(answer).encode(), 'application/json')
+
+
+def wake(workers) -> None:
+    for worker in workers:
+        request = urllib.request.Request(f'http://127.0.0.1:{PORT}/identities/{worker}/wake', b'',
+                                         {'X-Internal-Auth': AUTH}, method='POST')
+        with urllib.request.urlopen(request, timeout=120) as response:
+            print(response.read().decode())
 
 
 def main() -> None:
@@ -135,4 +147,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:2] == ["wake"]:
+        wake(sys.argv[2:])
+    else:
+        main()

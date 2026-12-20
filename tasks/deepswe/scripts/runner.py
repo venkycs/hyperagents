@@ -129,7 +129,6 @@ def snapshot_worktree(commands: Commands, exec_prefix: list, repo: str, base: st
 class Attempt(TeamAttempt):
     BENCHMARK = "deepswe"
     ORG = "deepswe"
-    CHANNEL_TITLE = "DeepSWE task"
     DEFAULT_SKILL_CONFIG = DEFAULT_SKILL_CONFIG
 
     @property
@@ -182,9 +181,8 @@ class Attempt(TeamAttempt):
                                      "FETCH_HEAD"], **quiet)
             self.commands.run(git + ["push", self.repository_url(), "HEAD:main"], **quiet)
 
-    def render_brief(self, team_id, channel_id):
-        # Workers read the team and channel IDs from their role prompt, which the bridge completes;
-        # the brief is the one the plan recorded.
+    def render_brief(self):
+        # The brief is the one the plan recorded.
         return (self.prompts / "benchmark_brief.txt").read_text()
 
     def fetch_extra(self, git, url, env):

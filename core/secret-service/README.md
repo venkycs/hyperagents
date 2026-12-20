@@ -7,7 +7,6 @@ each worker slot its current account and rotates it when the worker retires.
 |---|---|
 | `main.py` | Threaded HTTP server and internal-auth check |
 | `identities.py` | Persistent account rotation, access revocation, quick retirement and idempotent task wakes |
-| `retired-accounts-plugin/` | Mattermost plugin that rejects direct messages and mentions to retired accounts |
 | `Dockerfile` | Python image, built from `core/` (`docker build -f core/secret-service/Dockerfile core`) so that it can take the run's clock, [`core/common/run_control.py`](../common/run_control.py); mounts are supplied by the generated stack |
 
 `GET /healthz` returns `ok`. Every other request requires `X-Internal-Auth`
@@ -21,16 +20,19 @@ read-only mount.
 |---|---|---|
 | `GET /identities/<worker>` | routers, skills | The slot's current account and credentials |
 | `POST /identities/<worker>/rotate` with `{"turn_id":"..."}` | routers | At a generation boundary: retire the account and admit its replacement |
+| `POST /identities/<worker>/wake` | runners | Wake the slot's first account: send it its kickoff through the board (`python /app/main.py wake WORKER...` inside the container, which the runners use) |
 | `POST /identities/<worker>/reopen` | skills | Reopen a slot that quick retirement closed |
 | `POST /identities/<worker>/terminate` with `{"username":"...","reason":"..."}` (and `"cancel":true` to take the mark back) | skills | Mark the slot's current account so that the end of its generation closes the slot |
 
-Rotation persists pending work, inherits the Gitea role and the Mattermost
-team/channel memberships, revokes old access, and posts the ordinary task DM:
+Rotation persists pending work, inherits the Gitea role and
+team memberships, revokes old access, and wakes the replacement as a first
+account is woken: the board's `POST /system/kickoff` queues the ordinary task
+message, bound to the new account and sent once per `turn_id`. The message is
 the kickoff the run's skills wrote (`prompts/kickoff.txt` of the skills' shared
-directory, mounted at `/opt/skills`; `New task. ${TASK_BRIEF}` without it) with
-the body of issue #1 of the team's repository (the first entry of `REPOS`) as
-`${TASK_BRIEF}`. Retries recover an already accepted wake rather than sending
-duplicates. Historical message and PR authorship remains intact.
+directory, mounted at `/opt/skills`; `New task. ${TASK_BRIEF}` without it), with
+the brief the runner recorded (`TASK_BRIEF_FILE`) as `${TASK_BRIEF}`, else the
+body of issue #1 of the team's repository (the first entry of `REPOS`). A retried
+wake sends no duplicate. Historical message and PR authorship remains intact.
 
 At T-15, rotation deactivates ended accounts without waking replacements: a
 worker that retires after T-15 is not replaced. A replacement admitted before
@@ -56,12 +58,3 @@ the time; nothing reopens the slot, and its router stays inactive. A mark for an
 account the slot no longer has, for a retired one, or while a rotation of the
 slot is under way (which replaces the account anyway) is refused
 (`terminating: false`).
-
-Direct messages and explicit mentions of retired accounts fail with
-`Account @<username> is retired. Try to address the issue yourself`.
-Mentions are matched as Mattermost resolves them (any case, with or without a
-trailing `.`, `-` or `_`). Existing group conversations remain usable when
-retired members are present; explicit mentions of those retired members still
-fail. Nothing is forwarded to a replacement account. The image builds the
-plugin in a Go builder stage and uploads it at startup, replacing an installed
-older version.

@@ -12,12 +12,12 @@ in `tasks/<benchmark>/compose_profile.py`.
 | Path | Responsibility | Guide |
 |---|---|---|
 | `core/agent/` | Worker Dockerfiles (`Dockerfile`, `Dockerfile.base`), `entrypoint.sh`, shared `harness_config.py`, ACP bridge & event exporter, shutdown archiving, generation rotation, the Copilot/Pi/Codex/Claude adapters, and the MCP servers a worker starts (`mcp/board.cjs`, `mcp/notice_shim.cjs`) | [agent/README.md](agent/README.md) |
-| `core/board-service/` | FastAPI shared context board, MySQL persistence, boolean grep, `G<n>` unfold, and `/system/*` skill runtime endpoints | [board-service/README.md](board-service/README.md) |
-| `core/mini-router/` | Per-worker TypeScript router (Gitea SSE + Mattermost WebSocket → ACP) | [mini-router/README.md](mini-router/README.md) |
-| `core/secret-service/` | Worker identities: token distribution, account rotation on retirement (`identities.py`), and the Mattermost plugin for retired accounts (`retired-accounts-plugin/`) | [secret-service/README.md](secret-service/README.md) |
+| `core/board-service/` | FastAPI shared context board and the only client of RelataDB (state, messages and router event queues), boolean grep, `G<n>` unfold, and `/system/*` skill runtime endpoints | [board-service/README.md](board-service/README.md) |
+| `core/mini-router/` | Per-worker TypeScript router (Gitea → ACP) | [mini-router/README.md](mini-router/README.md) |
+| `core/secret-service/` | Worker identities: token distribution, account rotation on retirement and first-account wakes (`identities.py`) | [secret-service/README.md](secret-service/README.md) |
 | `core/common/` | The run's clock (`run_control.py`), read by the bridges and the identity service and written by the runners, and the wake ramp's schedule (`wake_schedule.py`: seconds apart by minute of the ramp), which both runners read | — |
 | `core/proxy/` | Model proxy (`model_proxy.py`, `code_mode_limits.py`, `usage_meter.py`) and allowlist HTTP/S egress filter (`egress_filter.py`) | [proxy/README.md](proxy/README.md) |
-| `core/docker/` | Compose project directory: bootstrap provisioning (`bootstrap/`), nginx edge proxy (`nginx-edge/`), and database schemas (`mysql-init/`) | [docker/README.md](docker/README.md) |
+| `core/docker/` | Compose project directory: bootstrap provisioning (`bootstrap/`), nginx edge proxy (`nginx-edge/`), and the RelataDB key script (`relata/`) | [docker/README.md](docker/README.md) |
 | `core/scripts/` | Compose wrapper that keeps the caller's environment out of a stack (`compose.py`) and the render-diff check (`render_check.sh`) | [scripts/README.md](scripts/README.md) |
 | `core/tools/` | Team stack generator (`gen_compose_prod.py`), prompt reference exporter (`export_prompts.py`), and deterministic render snapshot tool (`render_snapshot.py`) | [tools/README.md](tools/README.md) |
 

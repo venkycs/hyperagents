@@ -9,20 +9,19 @@ paths in it resolve here. Task-specific workflows, prompts, and setup live in
 
 | Path | Purpose |
 |---|---|
-| [bootstrap/](bootstrap/) | One-shot Gitea/Mattermost account, team and token provisioning |
-| [nginx-edge/](nginx-edge/) | Host-facing HTTP routes for repository and chat services |
-| [mysql-init/](mysql-init/) | The database's tables (router events and cursors, the board's history and delivery state) and the Mattermost database; MySQL applies them to a fresh data directory. The board creates no table and exits when one is missing; each router repeats its own three with `IF NOT EXISTS` at startup |
+| [bootstrap/](bootstrap/) | One-shot Gitea account, team and token provisioning |
+| [nginx-edge/](nginx-edge/) | Host-facing HTTP route for the repository service |
+| [relata/](relata/) | `token.sh`, run once by the one-shot `relata-token` service: it makes the board's RelataDB key and keeps it in `<data>/relata-key` |
 
 A stack defines the shared services and one worker/router pair per agent.
 Bootstrap completes before workers start. Each worker has private HOME, token
-and socket mounts; MySQL stores events and board history. Workers are on the
+and socket mounts; the `relata` service ([RelataDB](https://www.relatadb.dev)) stores the board's state, events and history, and only the board service connects to it. `RELATA_IMAGE` names its image (default `openworkbench/relata-db:v3.0.1-rc.4`, public on Docker Hub; set it to use another, such as a local one), `RELATA_ADMIN_TOKEN` is generated in profiles (at least 32 characters) and `RELATA_MEMORY_BUDGET_MB` defaults to 2048. Workers are on the
 `default` network, which is internal unless the stack's network mode is `open`;
 the model proxy (and, in `allowlist` mode, the egress filter) also joins
 `egress`, and the edge proxy also joins `edge` for host access. The edge is
 published on `127.0.0.1` unless the profile sets `EDGE_BIND` (for example
 `0.0.0.0`; a ProgramBench profile that sets `PBENCH_PUBLIC_PORT` also publishes
-Gitea on that port on every interface): the team's repositories are private, but Mattermost accepts new
-accounts from anyone who can reach it, so open the edge only on a network you
+Gitea on that port on every interface): the team's repositories are private, but open the edge only on a network you
 trust.
 
 ProgramBench's stack lifecycle commands are `make -C tasks/programbench/scripts help`
@@ -41,18 +40,17 @@ The script creates the organization and `coders` team, synchronizes passwords,
 disables worker auto-watching and obtains an Actions runner token (used only by
 a stack with the CI gate, the only one with Gitea Actions and a runner). It
 passes no password or token on a command line. Coders can merge PRs with zero required approvals; direct pushes to
-`main` are restricted to the administrator. In Mattermost it creates the team,
-each worker's account and team membership, and a session token for each.
+`main` are restricted to the administrator.
 
 Credentials are cached privately under `$BOOTSTRAP_DATA_DIR/tokens`. Valid
 tokens are reused and stale tokens rotated. Routers read Gitea passwords for
 SSE login; the identity service supplies each worker's current credentials.
 `.bootstrap-done` is written last and skips completed provisioning. A step that
-fails, in Gitea or in Mattermost, ends bootstrap with a non-zero exit and no
+fails ends bootstrap with a non-zero exit and no
 marker, so the stack does not start on half of its accounts; the next run
 provisions again and reuses what exists. With required status checks
 (`AGENSH_CI_GATE`), a missing runner registration token is such a failure. The
-task runner seeds the repository and creates the task channel after bootstrap.
+task runner seeds the repository after bootstrap.
 
 ## Edge routes
 
@@ -60,8 +58,6 @@ task runner seeds the repository and creates the task channel after bootstrap.
 100 MiB request limit and the virtual-host includes. `conf.d/gitea.conf` routes
 container port 80 to `gitea:3000` with unbuffered HTTP/1.1 for SSE and Git; Git
 pushes have no size limit, because a runner seeds whole task repositories
-through the edge. `conf.d/mattermost.conf` routes port 81 to `mattermost:8065`,
-preserving WebSocket upgrades and long-lived connections. Both are default
-servers and forward client/host headers; profile variables determine host port
+through the edge. It is the default server and forwards client/host headers; profile variables determine host port
 mappings. Compose mounts the configuration read-only, and workers use the
 upstream service names directly, not the edge.

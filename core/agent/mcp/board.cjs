@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Expose board read/write, history search and detail expansion as stdio MCP tools.
+ * Expose board read/write, history search, detail expansion and direct messages as stdio MCP tools.
  * Bind requests to this worker's identity; the HTTP service enforces membership.
  */
 "use strict";
@@ -276,6 +276,38 @@ TOOLS.push({
         });
         if (JSON.parse(result).status !== "admitted") throw new Error(`${tool("retire")} rejected: ${result}`);
         return result;
+    },
+});
+
+TOOLS.push({
+    name: "send_message",
+    description:
+        "Send a direct message to peers by worker ID. It reaches each of them inside their current turn, or " +
+        "starts their next one, so it interrupts what they are doing: use it to settle a collision or to ask " +
+        `for something only that peer can give, and ${tool("board_write")} for what everyone should know. ` +
+        "Their answer reaches you the same way.",
+    inputSchema: {
+        type: "object",
+        properties: {
+            to: {
+                type: "array",
+                items: { type: "string" },
+                minItems: 1,
+                maxItems: 16,
+                description: "Worker IDs, as board notes carry them (not a replacement's account name).",
+            },
+            content: { type: "string", description: "The message. Be brief and concrete." },
+        },
+        required: ["to", "content"],
+    },
+    handler: async ({ to, content }) => {
+        const r = await httpRequest("POST", `/board/${encodeURIComponent(BOARD_ID)}/message`, {
+            thread_id: AGENT,
+            to: Array.isArray(to) ? to : [to],
+            content,
+        });
+        if (r.status >= 400) throw new Error(`${tool("send_message")} ${r.status}: ${r.text}`);
+        return JSON.stringify(r.json);
     },
 });
 

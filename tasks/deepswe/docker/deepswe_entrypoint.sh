@@ -14,11 +14,11 @@ export ACP_CHILD_PATH="${ACP_CHILD_PATH:-$PATH}" PATH="$ROOT_PATH"
 
 # After a restart these directories hold what the worker left there: root neither writes nor
 # changes ownership through a link among them.
-for directory in "$AGENT_HOME/home" "$AGENT_HOME/home/group-messages" "$AGENT_HOME/home/.copilot" \
+for directory in "$AGENT_HOME/home" "$AGENT_HOME/home/.copilot" \
         "$AGENT_HOME/home/.copilot/session-state"; do
     [ ! -L "$directory" ] || { echo "DeepSWE: $directory is a symbolic link" >&2; exit 1; }
 done
-mkdir -p "$AGENT_HOME/home/group-messages"
+mkdir -p "$AGENT_HOME/home"
 export HOME="$AGENT_HOME/home" COPILOT_HOME="$AGENT_HOME/home/.copilot"
 mkdir -p "$COPILOT_HOME/session-state"
 for name in .cache .cargo .rustup .npm .local go .bun .pnpm-store; do

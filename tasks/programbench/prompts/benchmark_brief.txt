@@ -13,7 +13,7 @@ Task: **rebuild from scratch a complete codebase that reproduces its behavior**,
 ## Iron rules (violating any = the entire task is voided)
 
 1. **Fully autonomous**: the whole team defines requirements itself, breaks down work itself, decides itself, and finishes itself. There is no external input;
-   do not wait for instructions, do not ask on mattermost "what to do next" — the answer is always: **push the rebuild forward**.
+   do not wait for instructions, do not ask your peers "what to do next" — the answer is always: **push the rebuild forward**.
 2. **No internet**: the whole cluster is offline. `git clone` of the original project source, `pip install`, `npm i` of remote packages
    **will all fail**. Do not waste time trying to fetch the original source over the network — that is both impossible and cheating. Only the toolchain
    already available in the container (gcc / make / python / node etc. installed locally) is usable.

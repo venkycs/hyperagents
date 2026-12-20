@@ -143,7 +143,7 @@ class TurnState:
         finally:
             os.close(directory)
 
-    def configure_identity(self, identity, gitea_host, coordination=None):
+    def configure_identity(self, identity, gitea_host):
         """Restore the original instructions with this session's account credentials."""
         worker, username = identity['worker'], identity['username']
         for path, (root, original, mode) in self.bootstrap.items():
@@ -151,18 +151,12 @@ class TurnState:
             if path.name in ('AGENTS.md', 'CLAUDE.md'):
                 prompt = original.decode().replace('You are ' + worker + '.',
                     'You are ' + username + '.')
-                for variable, key in (('MM_TEAM_ID', 'team_id'), ('TASK_CHANNEL_ID', 'channel_id')):
-                    value = (coordination or {}).get(key)
-                    if value:
-                        prompt = prompt.replace('${' + variable + '}', value)
                 content = prompt.encode()
             elif path.name == '.mcp.json':
                 config = json.loads(original)
                 servers = config['mcpServers']
                 if 'gitea' in servers:
                     servers['gitea']['env']['GITEA_ACCESS_TOKEN'] = identity['gitea_token']
-                if 'mattermost' in servers:
-                    servers['mattermost']['env']['MATTERMOST_TOKEN'] = identity['mattermost_token']
                 content = (json.dumps(config, indent=2) + '\n').encode()
             elif path.name == '.git-credentials':
                 host = urlsplit(gitea_host)
@@ -269,11 +263,7 @@ class TurnState:
             if self.unarchived:
                 update_manifest(turn, unarchived=self.unarchived)
             seal(turn, temp, status='archived', reason=reason)
-        # The router bind-mounts this directory rather than the whole HOME.
-        # Clear its records while retaining the mount's directory inode.
-        messages = self.home / 'group-messages'
-        preserve = (messages,) if not messages.is_symlink() and messages.is_dir() else ()
-        self._clear_directory(self.home, preserve=preserve)
+        self._clear_directory(self.home)
         if self.state_root != self.home:
             for child in self.state_root.iterdir():
                 if child != self.home:
@@ -293,7 +283,7 @@ class TurnState:
             os.lchown(path, self.uid, self.gid)
         for path, (root, content, mode) in self.bootstrap.items():
             self._install(root, path, content, mode, own_parent=True)
-        for path in (self.home, self.native, *preserve):
+        for path in (self.home, self.native):
             path.mkdir(parents=True, exist_ok=True)
             os.chown(path, self.uid, self.gid, follow_symlinks=False)
         update_manifest(turn, status='complete', reason=reason,
@@ -328,12 +318,9 @@ class TurnState:
         return [Path(os.fsdecode(name)) for name in found.split(b'\0') if name]
 
     @staticmethod
-    def _clear_directory(path, preserve=()):
+    def _clear_directory(path):
         for child in path.iterdir():
-            if child in preserve:
-                TurnState._clear_directory(child)
-            else:
-                TurnState._remove(child)
+            TurnState._remove(child)
 
     def _config_records(self):
         """What a worker left in the role prompt's directory when it is not in the workspace (DeepSWE's /work):

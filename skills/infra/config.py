@@ -24,7 +24,7 @@ ALWAYS_ON = 'worker'
 # What an event hook (config.on) can be triggered by: the bridges' events (core/agent/acp_events.py) and the
 # host's (skills/infra/docker_host.py).
 HOOK_EVENTS = frozenset({'session.begin', 'session.end', 'turn.begin', 'turn.end', 'tool.begin', 'tool.end',
-                         'board.entry', 'chat.message', 'repo.push', 'host.error'})
+                         'board.entry', 'repo.push', 'host.error'})
 # A skill's text may leave parts to the task: when a skill gives a text with `parts='WORKER'`, each
 # ${WORKER_<NAME>} in it is the prompt worker/<name> (tasks/<task>/prompts/worker/<name>.txt), and so on for
 # its group. Only the texts that declare a group have parts; a part may name parts of its group in turn.
@@ -104,7 +104,6 @@ SETUP_ENV_MAP: dict[str, str] = {
     'worker_memory': 'WORKER_MEMORY',
     'worker_cpus': 'WORKER_CPUS',
     'board_id': 'BOARD_ID',
-    'channel': 'CHANNEL_NAME',
     'import_history': 'AGENSH_IMPORT_HISTORY',
     'extra_mounts': 'AGENSH_EXTRA_MOUNTS',
 }
@@ -1173,7 +1172,7 @@ class SkillConfig:
         description: str = '',
     ) -> Callable:
         """Register an event-driven hook (session.begin, session.end, turn.begin, turn.end, tool.begin, tool.end,
-        board.entry, chat.message, repo.push, host.error)."""
+        board.entry, repo.push, host.error)."""
         if event not in HOOK_EVENTS:
             raise SkillError(f'no event {event!r} for a hook; the events are {", ".join(sorted(HOOK_EVENTS))}')
 

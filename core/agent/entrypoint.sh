@@ -39,22 +39,13 @@ if [ "$worker_mode" = team ]; then
     export GITEA_TOKEN GITEA_HOST AGENT_NAME
     export AGENT_NODE="${AGENT_NODE:-/usr/local/bin/node}"
     export ACP_CHILD_UID=10000 ACP_CHILD_GID=10000
-    MATTERMOST_TOKEN=""
-    if [ -n "${MATTERMOST_HOST:-}" ]; then
-        MATTERMOST_TOKEN_FILE="${MATTERMOST_TOKEN_FILE:-/run/agensh/tokens/agent-${AGENT_NAME}-mm.token}"
-        if [ -r "$MATTERMOST_TOKEN_FILE" ]; then
-            MATTERMOST_TOKEN=$(cat "$MATTERMOST_TOKEN_FILE")
-        else
-            echo "[entrypoint] WARN: MATTERMOST_TOKEN_FILE=$MATTERMOST_TOKEN_FILE not readable; mm mcp will be unauthenticated" >&2
-        fi
-    fi
-    export MATTERMOST_TOKEN MATTERMOST_HOST ANTHROPIC_BASE_URL ANTHROPIC_API_KEY
+    export ANTHROPIC_BASE_URL ANTHROPIC_API_KEY
 
     AGENT_HOME="${AGENT_HOME:-/opt/data}"
     export AGENT_HOME
     # After a restart these directories hold what the worker left there. Root neither writes
     # nor changes ownership through a link among it.
-    for directory in "$AGENT_HOME/home" "$AGENT_HOME/home/group-messages" /work /var/run/acp; do
+    for directory in "$AGENT_HOME/home" /work /var/run/acp; do
         [ ! -L "$directory" ] || { echo "[entrypoint] FATAL: $directory is a symbolic link" >&2; exit 1; }
         mkdir -p "$directory"
     done
@@ -107,7 +98,7 @@ EOF
     # worker/team variables, the MCP tool prefixes and the benchmark brief in one pass: the brief goes
     # in last, so task text is never read as a template.
     envsubst '${SKILL_BRIEFS}' < "$role_prompt" \
-        | envsubst '${AGENT_NAME} ${TEAM_WORKERS} ${GITEA_ORG} ${TASK_CHANNEL_NAME} ${MCP_BOARD} ${MCP_GITEA} ${MCP_MATTERMOST} ${BENCHMARK_BRIEF}' \
+        | envsubst '${AGENT_NAME} ${TEAM_WORKERS} ${GITEA_ORG} ${MCP_BOARD} ${MCP_GITEA} ${BENCHMARK_BRIEF}' \
         > /work/AGENTS.md
     # Claude Code reads CLAUDE.md; the others read AGENTS.md. Copilot would read both, and be given the role twice.
     [ "$AGENT_HARNESS" != claude ] || cp /work/AGENTS.md /work/CLAUDE.md

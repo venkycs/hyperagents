@@ -22,7 +22,7 @@ from .host import ROOT, Artifact, Cancelled, Host, RunConfig, SkillError
 from .run_state import RunStateError, write_json_atomic
 
 
-WATCHED_INFRA_EVENTS = frozenset({'board.entry', 'chat.message', 'repo.push'})
+WATCHED_INFRA_EVENTS = frozenset({'board.entry', 'repo.push'})
 # A one-time hook that fails is tried again, this many times in all and this much later each time: a
 # board that cannot be reached for a moment must not cost the team its deadline notice.
 AT_ATTEMPTS = 3
@@ -31,8 +31,8 @@ AT_RETRY_SECONDS = 30.0
 
 def mcp_tool_prefixes(run_config: RunConfig) -> dict[str, str]:
     """What the workers' harness puts before each MCP server's tool names (core/agent/harness_config.py):
-    the prompts a skill renders name the tools as the workers call them (${MCP_BOARD}, ${MCP_GITEA},
-    ${MCP_MATTERMOST})."""
+    the prompts a skill renders name the tools as the workers call them (${MCP_BOARD} and
+    ${MCP_GITEA})."""
     spec = importlib.util.spec_from_file_location('agensh_harness_config', ROOT / 'core/agent/harness_config.py')
     harness_config = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(harness_config)

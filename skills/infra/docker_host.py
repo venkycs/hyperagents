@@ -2,8 +2,8 @@
 
     events      each worker's bridge appends its session, turn and tool events to
                 <data>/acp/<worker>/events.jsonl and touches <data>/acp/<worker>/activity;
-                board/chat/repo events are polled every few seconds only when watched
-    services    board, accounts, Mattermost, and Gitea are reached via one relay inside
+                board/repo events are polled every few seconds only when watched
+    services    board, accounts and Gitea are reached via one relay inside
                 secret-service (skills.infra.relay); no ports are published to the host
     containers  an environment is a container of the task's worker image; an agent's
                 environment runs the harness bridge behind /opt/data/acp.sock
@@ -59,7 +59,7 @@ MODEL_PROXY = 'egress-proxy'
 LABEL = 'agensh.skill.project'
 # The events the host makes of the stack's services, when a hook watches them: each has its feed, read with a
 # cursor. A feed whose cursor was lost is read to its end in at most this many looks (the board's are 200 entries).
-WATCH_FEEDS = ('board.entry', 'chat.message', 'repo.push')
+WATCH_FEEDS = ('board.entry', 'repo.push')
 HISTORY_LOOKS = 5000
 
 STANDALONE = (
@@ -618,13 +618,11 @@ class DockerHost(Host):
         self.retired_cache: dict[str, tuple[float, bool]] = {}
         self.cursors_file = self.directory / 'watch.json'
         self.cursors = read_cursors(self.cursors_file)
-        # Unreadable: the board, chat and pushes so far count as seen, so that no hook answers a second time to
+        # Unreadable: the board and pushes so far count as seen, so that no hook answers a second time to
         # hours of history. Each of these feeds is first read to its end (pass_over), and no hook gets that.
         self.unseen_history = set(WATCH_FEEDS) if self.cursors is None else set()
         self.cursors = self.cursors or {}
         self.next_watch = 0.0
-        self.usernames: dict[str, str] = {}
-        self.own_chat_user: str | None = None
 
     # ---- environment building blocks for @config.env recipes
     def bridge_mounts(self, harness: str) -> list[tuple[str, str, str]]:
@@ -760,7 +758,7 @@ class DockerHost(Host):
             return []
         self.next_watch = time.monotonic() + self.config.watch
         events, before, now_ms = [], json.dumps(self.cursors, sort_keys=True), int(time.time() * 1000)
-        looks = dict(zip(WATCH_FEEDS, (self.board_entries, self.chat_messages, self.pushes)))
+        looks = dict(zip(WATCH_FEEDS, (self.board_entries, self.pushes)))
         for name in WATCH_FEEDS:
             if name not in self.watched:
                 continue
@@ -825,51 +823,6 @@ class DockerHost(Host):
         self.cursors['board'] = cursor
         return events
 
-    def chat_user(self, user: str) -> str:
-        if user not in self.usernames:
-            status, body = self.relay.request('mattermost', 'GET', f'/users/{user}')
-            if status != 200 or not isinstance(body, dict):
-                raise SkillError(f'the chat did not say who {user} is (HTTP {status})')
-            self.usernames[user] = body.get('username') or user
-        return self.usernames[user]
-
-    def chat_messages(self) -> list[dict]:
-        if not self.config.channel:
-            return []
-        if self.own_chat_user is None:
-            status, body = self.relay.request('mattermost', 'GET', '/users/me')
-            if status != 200 or not isinstance(body, dict):
-                raise SkillError(f'the chat did not say who the harness is there (HTTP {status})')
-            self.own_chat_user = body['id']
-        state = self.cursors.get('chat') or dict(since=0, seen=[])
-        query = f'since={state["since"] - 1}' if state['since'] else 'page=0&per_page=200'
-        status, body = self.relay.request('mattermost', 'GET', f'/channels/{self.config.channel}/posts?{query}')
-        if status != 200 or not isinstance(body, dict):
-            raise SkillError(f'the chat did not list its new messages (HTTP {status})')
-        since, seen, events = state['since'], set(state['seen']), []
-        posts = sorted((body.get('posts') or {}).values(), key=lambda post: (post.get('create_at') or 0, post['id']))
-        for post in posts:
-            created = int(post.get('create_at') or 0)
-            if created < state['since'] or (created == state['since'] and post['id'] in state['seen']):
-                continue
-            if created > since:
-                since, seen = created, set()
-            seen.add(post['id'])
-            if post.get('delete_at') or post.get('type') or post.get('user_id') == self.own_chat_user:
-                continue
-            author = self.chat_user(post['user_id'])
-            events.append(dict(
-                event='chat.message',
-                agent=self.worker_of(author),
-                at_ms=created,
-                id=post['id'],
-                text=post.get('message') or '',
-                author=author,
-                reply_to=post.get('root_id') or None,
-            ))
-        self.cursors['chat'] = dict(since=since, seen=sorted(seen))
-        return events
-
     def pushes(self) -> list[dict]:
         commit, before = self.head(), self.cursors.get('main')
         self.cursors['main'] = commit
@@ -929,16 +882,6 @@ class DockerHost(Host):
             raise SkillError(f'expected one running {name} in {self.config.project}, found {len(ids)}')
         self.containers[name] = ids[0]
         return ids[0]
-
-    def post_chat(self, text: str) -> bool:
-        if not self.config.channel:
-            return False
-        status, body = self.relay.request(
-            'mattermost', 'POST', '/posts', dict(channel_id=self.config.channel, message=text),
-        )
-        if status not in (200, 201):
-            raise SkillError(f'posting in the group chat failed (HTTP {status}): {str(body)[:200]}')
-        return True
 
     def post_board(
         self,
@@ -1064,10 +1007,6 @@ class DockerHost(Host):
     def gitea(self, method: str, path: str, body=None, *, timeout: float = 30.0) -> tuple[int, object]:
         normalized = path if path.startswith('/') else f'/{path}'
         return self.relay.request('gitea', method.upper(), normalized, body=body, timeout=timeout)
-
-    def mattermost(self, method: str, path: str, body=None, *, timeout: float = 30.0) -> tuple[int, object]:
-        normalized = path if path.startswith('/') else f'/{path}'
-        return self.relay.request('mattermost', method.upper(), normalized, body=body, timeout=timeout)
 
     def usage(self) -> dict | None:
         service = (self.config.agent or {}).get('proxy') or MODEL_PROXY

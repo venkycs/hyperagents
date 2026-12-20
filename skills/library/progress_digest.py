@@ -1,5 +1,5 @@
-"""The progress digest: for a run with a human owner (the parameter `human`), a periodic summary in the task
-channel that mentions the owner: the PRs merged since the last digest, the open issues and PRs, the board's
+"""The progress digest: for a run with a human owner (the parameter `human`), a periodic comment on
+issue #1 that mentions the owner: the PRs merged since the last digest, the open issues and PRs, the board's
 new entries, the model tokens used, and any lines the task adds (its CI's verdict on main, say). Each digest
 is also kept in the run's skills directory (`digests/`).
 
@@ -89,7 +89,7 @@ def register_progress_digest(
                              and float(cfg.get('progress_digest_every') or 0) > 0),
     )
     def _progress_digest(ctx: SkillContext) -> None:
-        """Post a progress digest to the task channel, mentioning the human owner, and keep a copy."""
+        """Post a progress digest on issue #1, mentioning the human owner, and keep a copy."""
         human = str(ctx.params.get('human') or '').strip()
         since_ts = float(ctx.state.get('progress_digest_since') or 0.0)
         text = ctx.prompt('progress_digest', OWNER=human, TIME=time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime()),
@@ -102,7 +102,9 @@ def register_progress_digest(
             (directory / f'digest-{time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())}.md').write_text(text + '\n', encoding='utf-8')
         except OSError:
             pass
-        ctx.chat(text)
+        code, _ = ctx.gitea('POST', '/issues/1/comments', {'body': text})
+        if code != 201:
+            raise SkillError(f'the digest was not posted on issue #1 (HTTP {code})')
 
 
 # ---- The skill's own texts. A task's prompt of the same name (tasks/<task>/prompts/<name>.txt, or

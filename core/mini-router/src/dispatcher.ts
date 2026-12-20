@@ -8,10 +8,8 @@
 import { isPromptEvent, type EventRow, type EventStore, type UEMLike } from "./state.ts";
 import type { BoardClient } from "./board_client.ts";
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
-import { DeliveryReceipts } from "./delivery_receipts.ts";
+import type { DeliveryReceipts } from "./delivery_receipts.ts";
 import { errorMessage, sleep } from "./runtime.ts";
-import { groupMessagePayloads } from "./group_messages.ts";
 
 export interface ACPChannel {
   prompt(uem: unknown[], deliveryId?: string): Promise<{ stopReason: string }>;
@@ -26,7 +24,7 @@ export interface ACPChannel {
 }
 
 const RESUME_RETRY_MS = 5_000;
-// A failing tick (the database, or a rotation the identity service refuses) is tried again after this long,
+// A failing tick (the board service, or a rotation the identity service refuses) is tried again after this long,
 // doubling up to the cap, rather than every second.
 const TICK_RETRY_MS = 1_000;
 const TICK_RETRY_MAX_MS = 60_000;
@@ -40,10 +38,8 @@ export interface DispatcherLogEntry {
 
 export interface DispatcherOptions {
   agent: string;
-  username?: string;
   onWorkerRestart?: (request: { id: string; reason: string }) => Promise<void>;
-  groupMessageDirectory: string;
-  receipts?: DeliveryReceipts;
+  receipts: DeliveryReceipts;
   state: EventStore;
   channel: ACPChannel;
   onLog?: (entry: DispatcherLogEntry) => void;
@@ -70,7 +66,7 @@ export class Dispatcher {
 
   constructor(private opts: DispatcherOptions) {
     this.log = opts.onLog ?? DEFAULT_LOG;
-    this.receipts = opts.receipts ?? new DeliveryReceipts(join(opts.groupMessageDirectory, ".delivery-receipts"));
+    this.receipts = opts.receipts;
     this.kickoffDeadline = opts.kickoff && opts.kickoff.waitMs > 0 ? performance.now() + opts.kickoff.waitMs : null;
   }
 
@@ -96,7 +92,7 @@ export class Dispatcher {
 
     // Retire DMs already appended to an MCP result by the mid-turn notice shim. Without knowing which,
     // the batch would show them again: it waits for the next tick instead.
-    const shown = await this.opts.state.claimShown(this.opts.agent, batch.map((r) => r.id), Date.now());
+    const shown = await this.opts.state.claimShown(this.opts.agent, batch.map((r) => r.id));
     const pending = shown.size ? batch.filter((r) => !shown.has(r.id)) : batch;
     if (shown.size) {
       this.log({
@@ -232,7 +228,7 @@ export class Dispatcher {
     }
     const batchId = randomUUID();
     const ids = batch.map((r) => r.id);
-    const claimed = await this.opts.state.markBatchSending(ids, batchId);
+    const claimed = await this.opts.state.markBatchSending(this.opts.agent, ids, batchId);
     if (claimed === 0) return true;
     const board = this.opts.board;
     let delivered = false;
@@ -253,15 +249,13 @@ export class Dispatcher {
             this.opts.channel.setPromptPrefix(null);
           }
         }
-        const payloads = await groupMessagePayloads(batch, this.opts.groupMessageDirectory,
-          this.opts.username ?? this.opts.agent);
-        await this.opts.channel.prompt(payloads, batchId);
+        await this.opts.channel.prompt(batch.map((row) => row.payload), batchId);
       }
       delivered = true;
       this.kickoffDeadline = null;
       const completedAt = Date.now();
       await this.recordReceipt(batchId, ids, completedAt);
-      await this.opts.state.markBatchSent(batchId, completedAt);
+      await this.opts.state.markBatchSent(this.opts.agent, batchId, completedAt);
       await this.forgetReceipt(batchId);
       await this.queueRestart();
     } catch (err) {
@@ -269,7 +263,7 @@ export class Dispatcher {
       if (delivered) {
         // A bookkeeping failure after success must not put the turn back in retry.
         try {
-          await this.opts.state.markBatchSent(batchId, Date.now());
+          await this.opts.state.markBatchSent(this.opts.agent, batchId, Date.now());
           await this.forgetReceipt(batchId);
         } catch (e2) {
           this.log({ level: "error", msg: `markBatchSent failed after delivery`, batch: batchId, err: e2 });
@@ -289,7 +283,7 @@ export class Dispatcher {
         try {
           const completedAt = Date.now();
           await this.recordReceipt(batchId, ids, completedAt);
-          await this.opts.state.markBatchSent(batchId, completedAt);
+          await this.opts.state.markBatchSent(this.opts.agent, batchId, completedAt);
           await this.forgetReceipt(batchId);
         } catch (e2) {
           this.log({ level: "error", msg: `markBatchSent failed after interruption`, batch: batchId, err: e2 });
@@ -301,16 +295,10 @@ export class Dispatcher {
         });
         return true;
       }
-      for (const r of batch) {
-        try {
-          await this.opts.state.markFailed(r.id, msg);
-        } catch (e2) {
-          this.log({
-            level: "error",
-            msg: `markFailed failed for id=${r.id}`,
-            err: e2,
-          });
-        }
+      try {
+        await this.opts.state.markFailed(this.opts.agent, ids, msg);
+      } catch (e2) {
+        this.log({ level: "error", msg: "markFailed failed", batch: batchId, err: e2 });
       }
       this.log({
         level: "error",

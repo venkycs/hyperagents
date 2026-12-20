@@ -25,19 +25,11 @@ def admitted(identity, path=None):
     return refresh_allowed(path, identity.get('admitted_at_ms'))
 
 
-def write_control(path, start_ms, seconds, mattermost=None):
-    """Record a run's clock, and the team and channel IDs the bridge gives each worker.
-
-    Without new IDs, the ones already recorded are kept."""
+def write_control(path, start_ms, seconds):
+    """Record a run's clock."""
     path = Path(path)
     control = dict(start_ms=start_ms, end_ms=start_ms + seconds * 1000,
                    refresh_until_ms=start_ms + max(0, seconds - REFRESH_CUTOFF_SECONDS) * 1000)
-    if mattermost:
-        control['mattermost'] = mattermost
-    elif path.is_file():
-        recorded = json.loads(path.read_text()).get('mattermost')
-        if recorded:
-            control['mattermost'] = recorded
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix('.tmp')
     with temporary.open('w') as output:

@@ -1,11 +1,12 @@
-# Parse board-grep expressions into a small tree and parameterized SQL.
+# Parse board-grep expressions into a small tree, and match notes against it.
 # '&' binds tighter than '|'; parentheses group terms. Term edges are trimmed;
 # spaces inside a term remain literal, and a backslash makes the next character
 # part of the term (\& \| \( \) \\).
 
 from __future__ import annotations
 
-from typing import Any, Callable, List, Tuple
+import unicodedata
+from typing import Any, List, Tuple
 
 _SPECIAL = "|&()"
 # Groups nest at most this deep: deeper is no search anybody means, and would exhaust the parser's stack.
@@ -116,18 +117,22 @@ def count_terms(node: Any) -> int:
     return sum(count_terms(c) for c in node[1])
 
 
-def compile_sql(node: Any, lit: Callable[[str], str]) -> Tuple[str, List[Any]]:
-    # Operators come from the parser; user terms are returned as bound parameters.
+def _fold(text: str) -> str:
+    # Case and accents make no difference to a search.
+    if text.isascii():
+        return text.lower()
+    return "".join(ch for ch in unicodedata.normalize("NFKD", text) if not unicodedata.combining(ch)).casefold()
+
+
+def matches(node: Any, text: str) -> bool:
+    """Whether a text holds what the expression asks for; a term is a literal part of the text."""
+    return _matches(node, _fold(text))
+
+
+def _matches(node: Any, folded: str) -> bool:
     if node[0] == "term":
-        return "content LIKE %s ESCAPE '\\\\'", [lit(node[1])]
-    joiner = " AND " if node[0] == "and" else " OR "
-    frags: List[str] = []
-    params: List[Any] = []
-    for child in node[1]:
-        f, p = compile_sql(child, lit)
-        frags.append(f)
-        params.extend(p)
-    return "(" + joiner.join(frags) + ")", params
+        return _fold(node[1]) in folded
+    return (all if node[0] == "and" else any)(_matches(child, folded) for child in node[1])
 
 
 def parse_type_list(types: str, valid: Any) -> List[str]:

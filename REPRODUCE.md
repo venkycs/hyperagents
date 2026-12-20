@@ -49,9 +49,9 @@ Agensh is organized into three levels, one top-level directory each:
 
 Terminology: a **team** is a group of collaborating **agents** (peers); **worker**
 refers to one agent's runtime container and router pair. Workers communicate
-through Gitea (repository & PRs), Mattermost (messaging: a task channel and
-direct messages, for every team size), and the shared context board
-(`board-service`). All harness behavior around the workers' loop —
+through Gitea (repository & PRs) and the shared context board
+(`board-service`), which also carries their direct messages (`send_message`)
+and keeps the team's state in RelataDB, the only database. All harness behavior around the workers' loop —
 prompts, deadline reminders, watchdogs, and sidecar tester agents — is steered
 by a single Python skills configuration file.
 
@@ -300,8 +300,8 @@ release, model, team size or skill setting (`SKILLS`, `SKILL_PARAMS`,
 the profile to change any of them.
 
 What happens automatically during the run:
-1. `pbench_run.sh` renders the stack from the profile, brings up MySQL, Gitea, Mattermost, `board-service`, `secret-service`, `egress-proxy`, and `nginx-edge`, seeds the task repository, exports `/opt/skills/briefs.md` from `SKILL_CONFIG`, starts `python3 -m skills run`, and wakes workers 1..4 on a 30-second stagger, each with the kickoff by direct message. The cleanroom's reference binary is not in the repository: every worker mounts it at `/opt/pbench/executable` (mode `0111`), so it can run it but not read it.
-2. During the 1-hour budget, workers coordinate via Gitea PRs, Mattermost, and the board while the skills runtime pins T-15m/T-5m deadline reminders and nudges idle workers. In a run that names the `tester`, it also releases the independent testers' suite every 30 minutes (`release-1`, published read-only under `/opt/skills/tester/`).
+1. `pbench_run.sh` renders the stack from the profile, brings up RelataDB (`relata`, with its one-shot `relata-token`), Gitea, `board-service`, `secret-service`, `egress-proxy`, and `nginx-edge`, seeds the task repository, exports `/opt/skills/briefs.md` from `SKILL_CONFIG`, starts `python3 -m skills run`, and wakes workers 1..4 on a 30-second stagger, each with the kickoff by direct message. The cleanroom's reference binary is not in the repository: every worker mounts it at `/opt/pbench/executable` (mode `0111`), so it can run it but not read it.
+2. During the 1-hour budget, workers coordinate via Gitea PRs and the board while the skills runtime pins T-15m/T-5m deadline reminders and nudges idle workers. In a run that names the `tester`, it also releases the independent testers' suite every 30 minutes (`release-1`, published read-only under `/opt/skills/tester/`).
 3. At the deadline, `pbench_run.sh` dumps the board lifecycle log, freezes `main` HEAD into `submission.tar.gz`, and gracefully shuts down the workers (sealing their shutdown archives). `pbench_chain.sh` then copies the trajectory into `${TRAJ_ROOT:-~/pbench-trajectories}/jgm__pandoc.5caad90.single-node.${RUN_ID}/`, verifies the archives of the source and of the copy, cleans the live Compose state, and evaluates `submission.tar.gz`. Evaluation containers run in `pbench.slice` when it is installed.
 
 The launch reports in `out/single-node.driver.log` (one log for every launch
@@ -378,7 +378,7 @@ Precedence from lowest to highest: `core/agent/config/harness.json` defaults
 `--agent-harness` / `--harness-version`.
 
 The stack and run settings of `config.setup()` (`network`, `worker_memory`,
-`worker_cpus`, `board_id`, `channel`, `human`, `event_context`, `ci_gate` with
+`worker_cpus`, `board_id`, `human`, `event_context`, `ci_gate` with
 `required_checks`, `labels`, `extra_mounts`, `import_history`, `model_route`,
 `skip_eval`, `eval_slots`, ...) are written into the profile by
 `pbench_gen_env.sh`, and the stack is rendered from the profile.
@@ -489,19 +489,23 @@ sudo sysctl -w net.ipv4.neigh.default.gc_thresh1=4096 \
 ```
 
 (put the same settings in a file under `/etc/sysctl.d/` to keep them after a
-reboot). For teams over ~180 workers, also export `MM_MAX_USERS_PER_TEAM`
-(default `200`) and `MYSQL_MAX_CONNECTIONS` (default `1000`, ~4 connections per
-router) before generating the profile. Do not edit the generated part of a `.env.*` profile:
+reboot). Do not edit the generated part of a `.env.*` profile:
 regeneration rewrites it. Lines you add below the profile's
 `# Local additions` marker are kept and replace the generated keys they name.
-`EDGE_BIND=0.0.0.0`, exported before generation, publishes the stack's Gitea and
-Mattermost ports on all interfaces instead of `127.0.0.1` (see
+`EDGE_BIND=0.0.0.0`, exported before generation, publishes the stack's Gitea
+port on all interfaces instead of `127.0.0.1` (see
 [Networking](#networking-resource-caps--proxy-reliability)).
+
+The stack's only database is RelataDB, run by the `relata` service from
+`RELATA_IMAGE` (default `openworkbench/relata-db:v3.0.1-rc.4`, a public Docker
+Hub image; name another image to use it instead). Profiles generate
+`RELATA_ADMIN_TOKEN` (at least 32 characters); `RELATA_MEMORY_BUDGET_MB` defaults
+to 2048. Existing profiles must be regenerated, and run data that
+an older stack kept in MySQL is not migrated.
 
 ### 3.7 One-Agent Runs
 
-A one-agent run is a team of one: the same stack (Gitea, Mattermost with its task
-channel, shared board, router, model proxy), the same role prompt and the same
+A one-agent run is a team of one: the same stack (Gitea, shared board, router, model proxy), the same role prompt and the same
 skills as a larger team, with one worker. Use the steps above with `WORKERS=1`
 and a suffix of its own:
 
@@ -579,8 +583,8 @@ both source and copied archives with `core/agent/archive.py check` before callin
 A trajectory is the stack's data directory and the run's output, without the
 stack's service tokens (`tokens/`) and the reference executable
 (`out/<profile>/<task>/bin/`, extracted from the task image again by every run).
-It still holds the team's Gitea and Mattermost data and every worker's home,
-with the accounts those services issued for this run; they stopped working when
+It still holds the team's Gitea data, RelataDB data and every worker's home,
+with the accounts the stack issued for this run; they stopped working when
 `make clean` removed the stack. The gateway credential is not part of it, since
 workers only ever reach the proxy. Look through a trajectory before publishing it.
 
@@ -705,7 +709,7 @@ task as in [3.4](#34-quick-smoke-walkthrough-4-workers-1-hour-on-pandoc).
 Agensh's DeepSWE-Hard runner (`tasks/deepswe/`) runs teams of any size (`n=1, 2, 4, 8, ...`) on
 pinned Harbor DeepSWE v1.1 tasks, grading each attempt's single frozen Git patch in Harbor's
 official separate verifier container (`harbor==0.24.0`). A one-agent run is a team of one on the
-same stack (Gitea, Mattermost, board, router, skills) as larger teams.
+same stack (Gitea, RelataDB, board, router, skills) as larger teams.
 
 Supported harnesses in DeepSWE: **Copilot** (the default), **Claude Code**
 (Anthropic Messages API) and **Codex** (OpenAI Responses API). Each runs its
@@ -971,7 +975,7 @@ from a new shell, or unset them.
 | `deadline_seconds` | each task's own | One budget for every task |
 | `subnet_pool` | `10.240.0.0/12` | Where the stacks' networks come from: every attempt of a `run` or a campaign takes three /24 networks from it. A campaign with a pool of its own also gets its own inference lock, so disjoint campaigns can run simultaneously: the 110 attempts above need a /15 (e.g. `"10.208.0.0/15"`), outside the default pool |
 
-Every team, whatever its size, has its Mattermost task channel and direct messages.
+Every team, whatever its size, has the board's direct messages (`send_message`). Each attempt publishes one loopback port, `port_base` plus its index.
 
 ### 4.5 Official Harbor Evaluation & Reporting
 
@@ -990,7 +994,7 @@ Each DeepSWE attempt directory `<run_dir>/<task>/n<N>/trial-<repeat>/` records:
 `data/` is the stack's data directory as the attempt left it, with the
 accounts the stack issued, both readable by root only: `data/tokens/` (the
 Gitea administrator's and the runner's tokens, and each worker account's Gitea
-and Mattermost token and password; a ProgramBench trajectory leaves this
+token and password; a ProgramBench trajectory leaves this
 directory out) and `data/identities/`. They stopped working when the stack was
 removed. The gateway credential is in none of an attempt's files: workers only
 ever reach the proxy. Look through an attempt directory before publishing it.
@@ -1150,10 +1154,10 @@ leave `worker_memory_mb` out instead.
   Docker Engine 29.7), so the services it listens for on every interface (its
   SSH server, say) are out of the workers' reach; so is the network of the
   skills' agents. Workers use Gitea,
-  Mattermost, `board-service` and `egress-proxy` on it; MySQL, the identity
+  `board-service` and `egress-proxy` on it; RelataDB (reached only by the board), the identity
   service and the routers are on it too and are protected by credentials the
   workers do not hold. Workers run as UID/GID `10000` with no external internet
-  access. The edge proxy that publishes Gitea and Mattermost on the host listens
+  access. The edge proxy that publishes Gitea on the host listens
   on `127.0.0.1` only, unless the profile sets `EDGE_BIND` or, in ProgramBench,
   `PBENCH_PUBLIC_PORT` (a further Gitea port on every interface; see
   [core/docker/README.md](core/docker/README.md)).
@@ -1196,8 +1200,7 @@ This project is licensed under the [MIT License](LICENSE).
 ### Contributing
 
 Python and shell sources use underscores between words. Service and data
-directories (`board-service`, `mini-router`, `secret-service`, `nginx-edge`,
-`mysql-init`), configuration files (`deepswe-hard.yaml`) and installed commands
+directories (`board-service`, `mini-router`, `secret-service`, `nginx-edge`), configuration files (`deepswe-hard.yaml`) and installed commands
 (`run-cases`) are hyphenated, as are conventional tool-required names such as
 `package-lock.json`. Harness-specific worker code lives in `core/agent/copilot`,
 `core/agent/pi`, `core/agent/codex`, and `core/agent/claude`; shared runtime code

@@ -2,15 +2,12 @@
  * Wire one worker's durable event queue, service listeners and ACP dispatcher.
  * The router delivers activity; the agent prompt defines how agents cooperate.
  */
-import { EventStore } from "./state.ts";
+import { EventStore, isKickoff } from "./state.ts";
 import { Dispatcher } from "./dispatcher.ts";
 import { DeliveryReceipts } from "./delivery_receipts.ts";
-import { join } from "node:path";
 import { ACPSocketChannel } from "./acp_socket_channel.ts";
 import { GiteaListener } from "./listeners/gitea/listener.ts";
 import { GiteaFormAuth } from "./gitea_form_auth.ts";
-import { MattermostListener } from "./listeners/mattermost/listener.ts";
-import { isKickoff } from "./listeners/mattermost/notification.ts";
 import { BoardClient, parseBoardIds } from "./board_client.ts";
 import { createServer } from "node:http";
 import { sleep } from "./runtime.ts";
@@ -18,16 +15,13 @@ import { sleep } from "./runtime.ts";
 interface Env {
   agent: string;
   giteaHost: string;
-  mysqlDsn: string;
   secretServiceUrl: string;
   secretAuth: string;
   acpSocketPath: string;
   listenPort: number;
   retrySweepMs: number;
   kickoffWaitMs: number;
-  kickoffSender?: string;
-  mattermostHost?: string;
-  boardServiceUrl?: string;
+  boardServiceUrl: string;
   boardIds: string[];
 }
 
@@ -51,16 +45,13 @@ function readEnv(): Env {
   return {
     agent,
     giteaHost: required("GITEA_HOST"),
-    mysqlDsn: required("MYSQL_DSN"),
     secretServiceUrl: required("SECRET_SERVICE_URL"),
     secretAuth: required("SECRET_SERVICE_INTERNAL_AUTH"),
     acpSocketPath: process.env.ACP_SOCKET_PATH ?? "/var/run/acp/agent.sock",
     listenPort,
     retrySweepMs,
     kickoffWaitMs,
-    ...(process.env.KICKOFF_SENDER ? { kickoffSender: process.env.KICKOFF_SENDER } : {}),
-    ...(process.env.MATTERMOST_HOST ? { mattermostHost: process.env.MATTERMOST_HOST } : {}),
-    ...(process.env.BOARD_SERVICE_URL ? { boardServiceUrl: process.env.BOARD_SERVICE_URL } : {}),
+    boardServiceUrl: required("BOARD_SERVICE_URL"),
     boardIds: parseBoardIds(process.env.BOARD_IDS),
   };
 }
@@ -77,9 +68,7 @@ interface WorkerIdentity {
   username: string;
   password: string;
   gitea_token: string;
-  mattermost_token: string;
   wake_created_at?: number;
-  wake_post_id?: string;
   retired?: boolean;
   unreplaced?: string;
 }
@@ -142,12 +131,10 @@ async function main(): Promise<void> {
     await new Promise<void>(() => {});
   }
   const token = identity.gitea_token;
-  const store = new EventStore(env.mysqlDsn, identity.username, (msg) => log("warn", msg));
-  await store.ensureSchema();
+  const store = new EventStore(env.boardServiceUrl, env.secretAuth, identity.username, (msg) => log("warn", msg));
   // The queue is cleared once per account, so a router restart keeps the events it holds.
   await store.resetWorkerQueues(env.agent, identity.username, identity.wake_created_at ?? 0, env.boardIds);
-  const groupMessageDirectory = "/opt/data/home/group-messages";
-  const receipts = new DeliveryReceipts(join(groupMessageDirectory, ".delivery-receipts"));
+  const receipts = new DeliveryReceipts("/opt/data/delivery-receipts");
   const recovered = await store.recoverSending(env.agent, receipts);
   const session = await store.sessionStarted(env.agent);
   if (recovered.completed) log("info", `reconciled ${recovered.completed} completed delivery rows without replay`);
@@ -174,7 +161,7 @@ async function main(): Promise<void> {
   }
 
   const board = new BoardClient({
-    ...(env.boardServiceUrl ? { baseUrl: env.boardServiceUrl } : {}),
+    baseUrl: env.boardServiceUrl,
     agent: env.agent,
     boardIds: env.boardIds,
     log: (lvl, msg, err) => log(lvl, `[board] ${msg}`, err),
@@ -186,20 +173,16 @@ async function main(): Promise<void> {
     );
   }
 
-  // A session that has had no prompt starts with its kickoff: the runner's direct message, or
-  // the wake post the identity service recorded for a replacement account. The wait is counted
-  // from the account's first start, so router restarts do not extend it.
-  const kickoffWaitMs = session.started || !env.mattermostHost ? 0 : Math.max(0, env.kickoffWaitMs - session.ageMs);
+  // A session that has had no prompt starts with its kickoff: the message the runner, or the identity
+  // service for a replacement account, sends it through the board. The wait is counted from the
+  // account's first start, so router restarts do not extend it.
+  const kickoffWaitMs = session.started ? 0 : Math.max(0, env.kickoffWaitMs - session.ageMs);
   if (kickoffWaitMs > 0) log("info", `holding events for the kickoff, for up to ${Math.round(kickoffWaitMs / 1000)}s`);
   const dispatcher = new Dispatcher({
     agent: env.agent,
-    username: identity.username,
     ...(kickoffWaitMs > 0 ? {
       kickoff: {
-        isKickoff: (payload) => isKickoff(payload, {
-          ...(identity.wake_post_id ? { postId: identity.wake_post_id } : {}),
-          ...(env.kickoffSender ? { sender: env.kickoffSender } : {}),
-        }),
+        isKickoff,
         waitMs: kickoffWaitMs,
       },
     } : {}),
@@ -211,7 +194,6 @@ async function main(): Promise<void> {
         process.exit(0);
       }
     },
-    groupMessageDirectory,
     receipts,
     state: store,
     channel,
@@ -248,37 +230,6 @@ async function main(): Promise<void> {
     }).catch((e) => log("error", "listener exited", e)),
   );
   tasks.push(retrySweeperLoop(env.agent, store, dispatcher, env.retrySweepMs, ctrl.signal, log).catch((e) => log("error", "retry sweeper exited", e)));
-
-  let mmListener: MattermostListener | null = null;
-  if (env.mattermostHost) {
-    try {
-      const mmToken = identity.mattermost_token;
-      log("info", `mattermost token fetched len=${mmToken.length}`);
-      mmListener = new MattermostListener({
-        agent: env.agent,
-        username: identity.username,
-        ...(identity.wake_created_at ? { historySinceMs: identity.wake_created_at } : {}),
-        state: store,
-        baseUrl: env.mattermostHost,
-        token: mmToken,
-        ...(process.env.HUMAN_USERNAME ? { human: process.env.HUMAN_USERNAME } : {}),
-        ...(process.env.EVENT_CONTEXT ? { eventContext: process.env.EVENT_CONTEXT } : {}),
-        ...(process.env.MATTERMOST_CATCHUP_LOOKBACK_MS
-          ? { initialLookbackMs: Number(process.env.MATTERMOST_CATCHUP_LOOKBACK_MS) } : {}),
-        onIngest: (n) => {
-          log("info", `mattermost ingested ${n} events; waking dispatcher`);
-          dispatcher.wake();
-        },
-        onError: (e) => { if (!ctrl.signal.aborted) log("warn", "mattermost listener err", e); },
-      });
-      tasks.push(
-        mmListener.run({ signal: ctrl.signal })
-          .catch((e) => log("error", "mattermost listener exited", e)),
-      );
-    } catch (e) {
-      log("warn", `mattermost listener disabled: ${(e as Error).message}`);
-    }
-  }
 
   const server = createServer(async (req, res) => {
     try {

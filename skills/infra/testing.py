@@ -11,9 +11,9 @@ host in what needs the stack:
 - Commands do not run: a test scripts their results (`env_handlers`), and `pipe` hands the script its
   input as text. An environment needs no image, and `host.agentic_env`/`host.shell_env` do not exist,
   so a pack's recipe gives the test host a plain `EnvSpec` (the packs in `tasks/` show how).
-- Calls to the services do not fail: a message, note or chat post is recorded and taken; the Gitea and
-  Mattermost APIs answer 404 unless a test gives a handler; `post_chat` answers False only without a
-  channel. On the Docker host each of them raises `SkillError` when the service does not take it.
+- Calls to the services do not fail: a message or note is recorded and taken; the Gitea API answers 404
+  unless a test gives a handler. On the Docker host each of them raises `SkillError` when the service
+  does not take it.
 - Nothing is limited or timed: no size cap on `take`, no time limit on a copy, no long note cut down to
   the board's length, no checking of a worker's account beyond `terminate_worker`.
 """
@@ -176,7 +176,6 @@ class FakeHost(Host):
         workers: list[str] | None = None,
         seconds: float = 3600.0,
         board: str = 'team-top',
-        channel: str | None = 'team-task',
         root: Path | None = None,
         env_handlers: dict[str, Callable] | None = None,
         agent_fn: Callable | None = None,
@@ -193,7 +192,6 @@ class FakeHost(Host):
         self.workers_list = list(workers if workers is not None else ['team-worker1', 'team-worker2'])
         self.seconds = float(seconds)
         self.board_id = board
-        self.channel = channel
         self.watched: set[str] = set()
         self.clock = 0.0
         self.events_queue: deque[dict[str, Any]] = deque()
@@ -205,13 +203,11 @@ class FakeHost(Host):
         self.agent_fn = agent_fn
         self.interrupt_result = True
         self.gitea_handler: Callable | None = None
-        self.mattermost_handler: Callable | None = None
         self.usage_snapshot: dict[str, Any] | None = None
         self.board_entries_list: list[dict[str, Any]] = []
 
         # Recorded side effects
         self.dms: list[dict[str, Any]] = []
-        self.chats: list[str] = []
         self.board_posts: list[dict[str, Any]] = []
         self.interrupts: list[str] = []
         self.reopened_calls: list[list[str]] = []
@@ -221,7 +217,6 @@ class FakeHost(Host):
         self.closed_workers: list[str] = []
         self.retired_workers: set[str] = set()
         self.gitea_calls: list[dict[str, Any]] = []
-        self.mattermost_calls: list[dict[str, Any]] = []
         self.stop_requests: list[dict[str, Any]] = []
         self.published: dict[str, Artifact] = {}
         self.opened_envs: list[str] = []
@@ -256,13 +251,6 @@ class FakeHost(Host):
 
     def is_retired(self, agent: str) -> bool:
         return agent in self.retired_workers or agent in self.closed_workers
-
-    def post_chat(self, text: str) -> bool:
-        if not self.channel:
-            return False
-        with self._lock:
-            self.chats.append(text)
-        return True
 
     def post_board(
         self,
@@ -336,13 +324,6 @@ class FakeHost(Host):
             self.gitea_calls.append(dict(method=method.upper(), path=path, body=body, at=self.clock))
         if self.gitea_handler is not None:
             return self.gitea_handler(method.upper(), path, body)
-        return 404, None
-
-    def mattermost(self, method: str, path: str, body: Any = None, *, timeout: float = 30.0) -> tuple[int, Any]:
-        with self._lock:
-            self.mattermost_calls.append(dict(method=method.upper(), path=path, body=body, at=self.clock))
-        if self.mattermost_handler is not None:
-            return self.mattermost_handler(method.upper(), path, body)
         return 404, None
 
     def usage(self) -> dict[str, Any] | None:

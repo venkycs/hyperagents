@@ -34,7 +34,6 @@ DISABLED_TOOLS = ('functions.request_user_input,functions.request_user_input_asy
 # What a benchmark's PROFILE may set; these are the neutral values.
 DEFAULT_PROFILE = dict(
     board='team',                       # shared context board id (BOARD_ID overrides)
-    channel='team-task',                # Mattermost task channel name (CHANNEL_NAME overrides)
     workers_variable='AGENSH_WORKERS',  # the variable of the env file that holds the team's size
     brief=None,                         # benchmark brief, mounted at /opt/agensh/prompts/benchmark_brief.md
                                         # (the role itself is the run's skills': /opt/skills/prompts/agents.md)
@@ -172,11 +171,9 @@ __HARNESS_ENV__
   GITEA_ORG: "${ORG_NAME:?ORG_NAME required}"
   # The team's repositories; a replacement worker opens the first.
   REPOS: "${REPOS:-main}"
-  MATTERMOST_HOST: "http://mattermost:8065"
   ACP_CHILD_UID: "10000"
   ACP_CHILD_GID: "10000"
   TEAM_WORKERS: "__WORKERS__"
-  TASK_CHANNEL_NAME: "__TASK_CHANNEL__"
   BOARD_SERVICE_URL: "http://board-service:8660"
   BOARD_IDS: "__BOARD_ID__"
   BENCHMARK_BRIEF_FILE: "/opt/agensh/prompts/benchmark_brief.md"
@@ -192,16 +189,13 @@ x-mini-router: &mini-router-base
 __HOST_GATEWAY__
 x-mini-router-env: &mini-router-env-base
   GITEA_HOST: "http://gitea:3000"
-  MYSQL_DSN: "mysql://agensh:${MYSQL_PASSWORD}@mysql:3306/agensh"
   SECRET_SERVICE_URL: "http://secret-service:8650"
   SECRET_SERVICE_INTERNAL_AUTH: "${SECRET_SERVICE_INTERNAL_AUTH}"
   ACP_SOCKET_PATH: "/var/run/acp/agent.sock"
   MINI_ROUTER_PORT: "8645"
-  MATTERMOST_HOST: "http://mattermost:8065"
   AGENSH_RUN_START_MS: "${AGENSH_RUN_START_MS:-}"
-  # A new session's first prompt is its kickoff: the direct message of the account every runner
-  # (and the identity service, for a replacement) posts it as. Other events wait for it this long.
-  KICKOFF_SENDER: "${MATTERMOST_ADMIN_USER:-mmadmin}"
+  # A new session's first prompt is its kickoff, which the identity service sends through the board. Other
+  # events wait for it this long.
   KICKOFF_WAIT_MS: "${KICKOFF_WAIT_MS:-}"
   BOARD_SERVICE_URL: "http://board-service:8660"
   BOARD_IDS: "__BOARD_ID__"
@@ -214,8 +208,6 @@ services:
     image: docker.gitea.com/gitea:1.22.6
     restart: unless-stopped
     cgroup_parent: __SLICE__
-    depends_on:
-      mysql: { condition: service_healthy }
     ulimits:
       nofile: { soft: "${GITEA_NOFILE:-65536}", hard: "${GITEA_NOFILE:-65536}" }
     environment:
@@ -257,7 +249,6 @@ __GITEA_NETWORKS__    volumes:
       - edge
     ports:
       - "${EDGE_BIND:-127.0.0.1}:${EDGE_HTTP_PORT}:80"
-      - "${EDGE_BIND:-127.0.0.1}:${EDGE_MM_PORT}:81"
 __PUBLIC_PORT__    volumes:
       - ./nginx-edge/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./nginx-edge/conf.d:/etc/nginx/conf.d:ro
@@ -321,7 +312,6 @@ __PUBLIC_PORT__    volumes:
     depends_on:
       gitea: { condition: service_healthy }
       gitea-admin-init: { condition: service_completed_successfully }
-      mattermost: { condition: service_healthy }
     environment:
       GITEA_HOST: "http://gitea:3000"
       GITEA_ADMIN_USER: "${GITEA_ADMIN_USER:-chairman}"
@@ -330,12 +320,6 @@ __PUBLIC_PORT__    volumes:
       AGENTS: "__AGENTS_CSV__"
       REPOS: "${REPOS:-main}"
       BOOTSTRAP_DATA_DIR: "/data"
-      MATTERMOST_HOST: "http://mattermost:8065"
-      MATTERMOST_ADMIN_USER: "${MATTERMOST_ADMIN_USER:-mmadmin}"
-      MATTERMOST_ADMIN_PASSWORD: "${MATTERMOST_ADMIN_PASSWORD:?MATTERMOST_ADMIN_PASSWORD required}"
-      MATTERMOST_ADMIN_EMAIL: "mmadmin@${ORG_NAME}.local"
-      MATTERMOST_TEAM_NAME: "${ORG_NAME}"
-      MATTERMOST_TEAM_DISPLAY: "${ORG_NAME}"
 __BOOTSTRAP_ENV__    volumes:
       - ${DATA_ROOT:-../../.claude-team-data}/${PROFILE}:/data
 
@@ -352,7 +336,9 @@ __BOOTSTRAP_ENV__    volumes:
     cgroup_parent: __SLICE__
     depends_on:
       bootstrap: { condition: service_completed_successfully }
+      board-service: { condition: service_healthy }
     environment:
+      BOARD_SERVICE_URL: "http://board-service:8660"
       SECRET_SERVICE_INTERNAL_AUTH: "${SECRET_SERVICE_INTERNAL_AUTH:?SECRET_SERVICE_INTERNAL_AUTH required}"
       SECRET_SERVICE_TOKENS_DIR: /data/tokens
       SECRET_SERVICE_PORT: "8650"
@@ -361,9 +347,6 @@ __BOOTSTRAP_ENV__    volumes:
       GITEA_HOST: "http://gitea:3000"
       GITEA_ORG: "${ORG_NAME}"
       REPOS: "${REPOS:-main}"
-      MATTERMOST_HOST: "http://mattermost:8065"
-      MATTERMOST_ADMIN_USER: "${MATTERMOST_ADMIN_USER:-mmadmin}"
-      MATTERMOST_ADMIN_PASSWORD: "${MATTERMOST_ADMIN_PASSWORD}"
       AGENSH_RUN_CONTROL_FILE: "/run/agensh/control/run.json"
 __SECRET_SERVICE_ENV__    volumes:
       - ${DATA_ROOT:-../../.claude-team-data}/${PROFILE}/tokens:/data/tokens:ro
@@ -378,69 +361,58 @@ __SECRET_SERVICE_ENV__    volumes:
       timeout: 5s
       retries: 12
 
-  mysql:
-    image: mysql:8.4
+  # The team's database. Only the board reads and writes it.
+  relata:
+    image: "${RELATA_IMAGE:-openworkbench/relata-db:v3.0.1-rc.4}"
     restart: unless-stopped
     cgroup_parent: __SLICE__
-    command: ["--innodb-use-native-aio=0", "--max-connections=${MYSQL_MAX_CONNECTIONS:-1000}", "--innodb-buffer-pool-size=${MYSQL_INNODB_BUFFER_POOL_SIZE:-134217728}"]
+    # It finishes its requests and its log before it ends.
+    stop_grace_period: 90s
     environment:
-      MYSQL_ROOT_PASSWORD: "${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD required}"
-      MYSQL_DATABASE: agensh
-      MYSQL_USER: agensh
-      MYSQL_PASSWORD: "${MYSQL_PASSWORD:?MYSQL_PASSWORD required}"
+      RELATA_HTTP_BIND: "0.0.0.0:8080"
+      RELATA_ADMIN_TOKEN: "${RELATA_ADMIN_TOKEN:?RELATA_ADMIN_TOKEN required}"
+      # Plain HTTP and plain files: it is reached on the stack's own network only, and a key to the files
+      # would lie beside them.
+      RELATA_PLAINTEXT_OK: "true"
+      RELATA_ENCRYPTION_AT_REST: "false"
+      RELATA_MEMORY_BUDGET_MB: "${RELATA_MEMORY_BUDGET_MB:-2048}"
     volumes:
-      - ${DATA_ROOT:-../../.claude-team-data}/${PROFILE}/mysql:/var/lib/mysql
-      - ./mysql-init:/docker-entrypoint-initdb.d:ro
-    expose: ["3306"]
-    # TCP readiness waits for the serving database rather than its initialization socket.
+      - ${DATA_ROOT:-../../.claude-team-data}/${PROFILE}/relata:/data/relata
+      # Its API keys are in its home (~/.relata/tokens.json): without it a recreated container (`down` and
+      # `up`) refuses the board's key. Over the whole home, so that the image's entrypoint gives it its owner.
+      - ${DATA_ROOT:-../../.claude-team-data}/${PROFILE}/relata-home:/home/relata
+    expose: ["8080"]
     healthcheck:
-      # The password from the environment, not the command line, which the host's process list shows.
-      test: ["CMD-SHELL", "MYSQL_PWD=$$MYSQL_ROOT_PASSWORD mysqladmin ping -h 127.0.0.1 -P 3306 --protocol=TCP -uroot"]
-      interval: 5s
-      timeout: 3s
-      retries: 30
-      start_period: 300s
-
-  mattermost:
-    image: mattermost/mattermost-team-edition:10.6
-    restart: unless-stopped
-    cgroup_parent: __SLICE__
-    ulimits:
-      nofile: { soft: "${MM_NOFILE:-65536}", hard: "${MM_NOFILE:-65536}" }
-    environment:
-      MM_SQLSETTINGS_DRIVERNAME: mysql
-      MM_SQLSETTINGS_DATASOURCE: "agensh:${MYSQL_PASSWORD}@tcp(mysql:3306)/mattermost?charset=utf8mb4,utf8&readTimeout=30s&writeTimeout=30s"
-      MM_SERVICESETTINGS_SITEURL: "${MATTERMOST_SITE_URL:-http://mattermost:8065}"
-      MM_SERVICESETTINGS_ENABLELOCALMODE: "true"
-      MM_PLUGINSETTINGS_ENABLE: "true"
-      MM_PLUGINSETTINGS_ENABLEUPLOADS: "true"
-      MM_SERVICESETTINGS_ENABLEUSERACCESSTOKENS: "true"
-      MM_TEAMSETTINGS_ENABLEOPENSERVER: "true"
-      MM_TEAMSETTINGS_MAXUSERSPERTEAM: "${MM_MAX_USERS_PER_TEAM:-200}"
-      MM_SQLSETTINGS_MAXOPENCONNS: "${MM_SQL_MAX_OPEN_CONNS:-300}"
-      MM_SQLSETTINGS_MAXIDLECONNS: "${MM_SQL_MAX_IDLE_CONNS:-20}"
-    depends_on:
-      mysql: { condition: service_healthy }
-    volumes:
-      - ${DATA_ROOT:-../../.claude-team-data}/${PROFILE}/mattermost/data:/mattermost/data
-      - ${DATA_ROOT:-../../.claude-team-data}/${PROFILE}/mattermost/logs:/mattermost/logs
-      - ${DATA_ROOT:-../../.claude-team-data}/${PROFILE}/mattermost/config:/mattermost/config
-      - ${DATA_ROOT:-../../.claude-team-data}/${PROFILE}/mattermost/plugins:/mattermost/plugins
-    expose: ["8065"]
-    healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://localhost:8065/api/v4/system/ping || exit 1"]
-      interval: 10s
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/health/ready"]
+      interval: 2s
       timeout: 5s
-      retries: 30
+      retries: 60
+      start_period: 60s
+
+  # Makes the board's key (relata/token.sh). Keys are made on the server's loopback interface, hence its network.
+  relata-token:
+    image: "${RELATA_IMAGE:-openworkbench/relata-db:v3.0.1-rc.4}"
+    restart: "no"
+    cgroup_parent: __SLICE__
+    network_mode: "service:relata"
+    depends_on:
+      relata: { condition: service_healthy }
+    environment:
+      RELATA_ADMIN_TOKEN: "${RELATA_ADMIN_TOKEN:?RELATA_ADMIN_TOKEN required}"
+    entrypoint: ["/bin/sh", "/opt/agensh/token.sh"]
+    volumes:
+      - ./relata/token.sh:/opt/agensh/token.sh:ro
+      - ${DATA_ROOT:-../../.claude-team-data}/${PROFILE}/relata-key:/run/relata
 
   board-service:
     image: "${BOARD_IMAGE:-agensh-board:local}"
     restart: unless-stopped
     cgroup_parent: __SLICE__
     depends_on:
-      mysql: { condition: service_healthy }
+      relata-token: { condition: service_completed_successfully }
     environment:
-      MYSQL_DSN: "mysql://agensh:${MYSQL_PASSWORD}@mysql:3306/agensh"
+      RELATA_URL: "http://relata:8080"
+      RELATA_TOKEN_FILE: "/run/relata/board.key"
       BOARD_LISTEN_PORT: "8660"
       BOARD_LIFECYCLE_DIR: "/data/lifecycle"
       BOARD_ACP_ROOT: "/data/acp"
@@ -455,6 +427,7 @@ __BOARD_MEMBERS__
     volumes:
       - ${DATA_ROOT:-../../.claude-team-data}/${PROFILE}/board-lifecycle:/data/lifecycle
       - ${DATA_ROOT:-../../.claude-team-data}/${PROFILE}/acp:/data/acp
+      - ${DATA_ROOT:-../../.claude-team-data}/${PROFILE}/relata-key:/run/relata:ro
     healthcheck:
       test: ["CMD-SHELL", "python3 -c \\"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8660/healthz', timeout=2)\\""]
       interval: 10s
@@ -623,16 +596,13 @@ __AGENT_ENTRYPOINT__    depends_on:
       - ${DATA_ROOT:-../../.claude-team-data}/${PROFILE}/skills/shared:/opt/skills:ro
       - ${DATA_ROOT:-../../.claude-team-data}/${PROFILE}/acp/${ORG_NAME}-__SHORT__:/var/run/acp
       - ${DATA_ROOT:-../../.claude-team-data}/${PROFILE}/tokens/agent-${ORG_NAME}-__SHORT__.token:/run/agensh/tokens/agent-${ORG_NAME}-__SHORT__.token:ro
-      - ${DATA_ROOT:-../../.claude-team-data}/${PROFILE}/tokens/agent-${ORG_NAME}-__SHORT__-mm.token:/run/agensh/tokens/agent-${ORG_NAME}-__SHORT__-mm.token:ro
 __AGENT_MOUNTS__'''
 
-# Mount the worker's socket and its group-message directory, not all of its HOME.
+# The router gets the worker's socket. Its delivery receipts are its own: no worker can write them.
 ROUTER_BLOCK = '''
   mini-router-__SHORT__:
     <<: *mini-router-base
     depends_on:
-      mysql:
-        condition: service_healthy
       secret-service:
         condition: service_healthy
       agent-__SHORT__:
@@ -642,7 +612,7 @@ ROUTER_BLOCK = '''
       AGENT_NAME: "${ORG_NAME}-__SHORT__"
     volumes:
       - ${DATA_ROOT:-../../.claude-team-data}/${PROFILE}/acp/${ORG_NAME}-__SHORT__:/var/run/acp:ro
-      - ${DATA_ROOT:-../../.claude-team-data}/${PROFILE}/agents/${ORG_NAME}-__SHORT__/home/group-messages:/opt/data/home/group-messages
+      - receipts-__SHORT__:/opt/data/delivery-receipts
     expose: ["8645"]
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8645/healthz >/dev/null 2>&1 || exit 1"]
@@ -729,7 +699,6 @@ def build(workers=None, benchmark='programbench', settings=None, environ=None):
     agents = [f'worker{w}' for w in range(1, count + 1)]
     agents_csv = ','.join(f'${{ORG_NAME}}-{s}' for s in agents)
     board_id = (environ.get('BOARD_ID') or profile['board']).strip()
-    channel = (environ.get('CHANNEL_NAME') or profile['channel']).strip()
 
     prefix = harness.upper()
     wire_api = 'messages' if harness == 'claude' else 'responses'
@@ -749,8 +718,8 @@ def build(workers=None, benchmark='programbench', settings=None, environ=None):
     if flag(environ, 'AGENSH_MODEL_ROUTE'):
         agent_env['AGENSH_MODEL_BASE'] = MODEL_ROUTE
     if mode == 'allowlist':
-        internal = ['localhost', '127.0.0.1', 'gitea', 'mattermost', 'board-service', 'egress-proxy',
-                    'secret-service', 'mysql', *(f'mini-router-{a}' for a in agents)]
+        internal = ['localhost', '127.0.0.1', 'gitea', 'board-service', 'egress-proxy',
+                    'secret-service', 'relata', *(f'mini-router-{a}' for a in agents)]
         for name in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'):
             agent_env[name] = ALLOWLIST_PROXY
         for name in ('NO_PROXY', 'no_proxy'):
@@ -770,8 +739,7 @@ def build(workers=None, benchmark='programbench', settings=None, environ=None):
         if organization and human in {f'{organization}-{short}' for short in agents}:
             raise ValueError(f'AGENSH_HUMAN names a worker account: {human}')
         # Or an administrator's, whose password would be replaced.
-        admins = {(environ.get('GITEA_ADMIN_USER') or '').strip() or 'chairman',
-                  (environ.get('MATTERMOST_ADMIN_USER') or '').strip() or 'mmadmin'}
+        admins = {(environ.get('GITEA_ADMIN_USER') or '').strip() or 'chairman'}
         if human in admins:
             raise ValueError(f'AGENSH_HUMAN names an administrator account: {human}')
         router_env['HUMAN_USERNAME'] = literal(human)
@@ -804,7 +772,6 @@ def build(workers=None, benchmark='programbench', settings=None, environ=None):
                     .replace('__WORKER_RESOURCES__', worker_resources(environ, count))
                     .replace('__HOST_GATEWAY__', host_gateway)
                     .replace('__BOARD_ID__', board_id)
-                    .replace('__TASK_CHANNEL__', channel)
                     .replace('__WORKERS__', str(count))
                     .replace('__ARCHIVE_IGNORED__', profile['archive_ignored'])
                     .replace('__AGENT_ENV__', mapping(agent_env, 2))
@@ -847,12 +814,13 @@ def build(workers=None, benchmark='programbench', settings=None, environ=None):
     out = [header, services]
     out += [agent_block.replace('__SHORT__', short) for short in agents]
     out += [ROUTER_BLOCK.replace('__SHORT__', short) for short in agents]
+    out.append('\nvolumes:\n' + ''.join(f'  receipts-{short}: {{}}\n' for short in agents))
     out.append(networks(profile, mode, runner))
     text = ''.join(out)
     if not slice_name:
         text = re.sub(r'^ *cgroup_parent: \n', '', text, flags=re.M).replace(' --cgroup-parent=}', '}')
     # Every container joins the default network, one port of its Linux bridge each, and a bridge has 1,023.
-    containers = len(re.findall(r'^  [a-z][a-z0-9-]*:$', text.split('\nservices:\n')[1].split('\nnetworks:\n')[0],
+    containers = len(re.findall(r'^  [a-z][a-z0-9-]*:$', text.split('\nservices:\n')[1].split('\nvolumes:\n')[0],
                                 flags=re.M))
     if containers > BRIDGE_PORTS:
         most = count - (containers - BRIDGE_PORTS + 1) // 2

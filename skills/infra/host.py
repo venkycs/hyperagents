@@ -104,7 +104,7 @@ class EnvSpec:
 @dataclass
 class RunConfig:
     """Runtime settings for one team run (usually serialized as <data>/skills/run.json). A task's runner
-    names the task, its organization, board and channel; `cgroup_parent` is the stack's slice (core/)."""
+    names the task, its organization and board; `cgroup_parent` is the stack's slice (core/)."""
 
     task: str = 'task'
     project: str = 'agensh-test'
@@ -115,7 +115,6 @@ class RunConfig:
     org: str = 'team'
     repository: str = 'main'
     board: str = 'team-top'
-    channel: str | None = None
     workers: list[str] = field(default_factory=list)
     docker: list[str] = field(default_factory=lambda: ['docker'])
     prompts: list[str] = field(default_factory=list)
@@ -161,7 +160,6 @@ class RunConfig:
             org=str(data.get('org', 'team')),
             repository=str(data.get('repository', 'main')),
             board=str(data.get('board', 'team-top')),
-            channel=data.get('channel') or None,
             workers=list(data.get('workers') or []),
             docker=list(docker),
             prompts=list(prompts),
@@ -188,7 +186,6 @@ class RunConfig:
             org=self.org,
             repository=self.repository,
             board=self.board,
-            channel=self.channel,
             workers=list(self.workers),
             docker=list(self.docker),
             prompts=list(self.prompts),
@@ -274,9 +271,6 @@ class Host:
     def is_retired(self, agent: str) -> bool:
         return False
 
-    def post_chat(self, text: str) -> bool:
-        raise NotImplementedError
-
     def post_board(
         self,
         text: str,
@@ -320,9 +314,6 @@ class Host:
         return '0' * 40
 
     def gitea(self, method: str, path: str, body: Any = None, *, timeout: float = 30.0) -> tuple[int, Any]:
-        raise NotImplementedError
-
-    def mattermost(self, method: str, path: str, body: Any = None, *, timeout: float = 30.0) -> tuple[int, Any]:
         raise NotImplementedError
 
     def usage(self) -> dict[str, Any] | None:

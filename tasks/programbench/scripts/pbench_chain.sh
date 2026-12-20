@@ -87,7 +87,7 @@ allocate_ports() {
         log "FATAL: $ENV_FILE missing — cannot resolve ports for profile $PROFILE"
         return 1
     fi
-    local orig_http orig_mm stale="$ENV_FILE.chain-orig" ports='^(EDGE_HTTP_PORT|EDGE_MM_PORT|MATTERMOST_SITE_URL)='
+    local orig_http stale="$ENV_FILE.chain-orig" ports='^EDGE_HTTP_PORT='
     if [ -f "$stale" ]; then
         # A chain that died while it held rewritten ports left its backup. It is this profile's
         # original only if the two differ in nothing but those ports: a profile that was generated
@@ -101,33 +101,23 @@ allocate_ports() {
         fi
     fi
     orig_http=$(sudo grep -E '^EDGE_HTTP_PORT=' "$ENV_FILE" | tail -n1 | cut -d= -f2- | tr -d '\r')
-    orig_mm=$(  sudo grep -E '^EDGE_MM_PORT='   "$ENV_FILE" | tail -n1 | cut -d= -f2- | tr -d '\r')
     EDGE_HTTP_PORT="$orig_http"
-    EDGE_MM_PORT="$orig_mm"
     local changed=0
     if [ -z "$EDGE_HTTP_PORT" ] || ! port_is_free "$EDGE_HTTP_PORT"; then
         local new; new=$(pick_free_port)
         log "EDGE_HTTP_PORT ${EDGE_HTTP_PORT:-unset} unavailable → reallocating to $new"
         EDGE_HTTP_PORT="$new"; changed=1
     fi
-    if [ -z "$EDGE_MM_PORT" ] || [ "$EDGE_MM_PORT" = "$EDGE_HTTP_PORT" ] || ! port_is_free "$EDGE_MM_PORT"; then
-        local new; new=$(pick_free_port)
-        while [ "$new" = "$EDGE_HTTP_PORT" ]; do new=$(pick_free_port); done
-        log "EDGE_MM_PORT ${EDGE_MM_PORT:-unset} unavailable → reallocating to $new"
-        EDGE_MM_PORT="$new"; changed=1
-    fi
     if [ $changed -eq 1 ]; then
         ENV_BACKUP="$stale"
         sudo cp -a "$ENV_FILE" "$ENV_BACKUP" || { log "FATAL: cannot back up $ENV_FILE"; return 1; }
         sudo sed -i -E "s|^EDGE_HTTP_PORT=.*|EDGE_HTTP_PORT=$EDGE_HTTP_PORT|" "$ENV_FILE"
-        sudo sed -i -E "s|^EDGE_MM_PORT=.*|EDGE_MM_PORT=$EDGE_MM_PORT|"       "$ENV_FILE"
-        sudo sed -i -E "s|^MATTERMOST_SITE_URL=http://localhost:[0-9]+$|MATTERMOST_SITE_URL=http://localhost:$EDGE_MM_PORT|" "$ENV_FILE"
         trap 'restore_env' EXIT
-        log "rewrote $ENV_FILE: EDGE_HTTP_PORT=$EDGE_HTTP_PORT EDGE_MM_PORT=$EDGE_MM_PORT (orig at $ENV_BACKUP)"
+        log "rewrote $ENV_FILE: EDGE_HTTP_PORT=$EDGE_HTTP_PORT (orig at $ENV_BACKUP)"
     else
-        log "ports free: EDGE_HTTP_PORT=$EDGE_HTTP_PORT EDGE_MM_PORT=$EDGE_MM_PORT"
+        log "ports free: EDGE_HTTP_PORT=$EDGE_HTTP_PORT"
     fi
-    export EDGE_HTTP_PORT EDGE_MM_PORT
+    export EDGE_HTTP_PORT
 }
 
 wait_for_docker() {

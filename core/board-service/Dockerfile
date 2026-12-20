@@ -1,4 +1,4 @@
-# Package the shared-context API; MySQL state is provided by the Compose stack.
+# Package the shared-context API; its state is kept in the RelataDB of the Compose stack.
 
 # The sources this image is built from, recorded for the launcher's check that it is current
 # (pbench_source_manifest in tasks/programbench/scripts/lib_pbench_images.sh lists a checkout the same way).
@@ -12,7 +12,7 @@ WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 COPY requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt
-COPY shared_lessons.py verifier.py unfold.py gquery.py main.py /app/
+COPY shared_lessons.py verifier.py unfold.py gquery.py relata_store.py team_state.py main.py /app/
 COPY --from=sources /source.sha256 /opt/agensh-source.sha256
 EXPOSE 8660
 CMD ["python", "/app/main.py"]

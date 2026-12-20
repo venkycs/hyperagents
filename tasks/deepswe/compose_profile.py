@@ -10,7 +10,6 @@ a file (MODEL_ENV_FILE).
 
 PROFILE = dict(
     board='deepswe-top',
-    channel='deepswe-task',
     brief='${AGENSH_PROMPT_DIR:?}/benchmark_brief.txt',
     agent_entrypoint=['/opt/agensh/deepswe_entrypoint.sh'],
     agent_environment={

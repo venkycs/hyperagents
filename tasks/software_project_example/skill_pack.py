@@ -98,7 +98,6 @@ config.setup(
     workers=4,
     wake_schedule={5: [None, None]},  # 5 seconds between two workers' wakes
     board_id='team',
-    channel='team-task',
     network=NETWORK,
     allow_domains=ALLOW_DOMAINS,
     model_route=PROJECT_MODEL_ROUTE,
@@ -164,12 +163,6 @@ wait for instructions: the rules in AGENTS.md say whether there is a product
 owner to ask.
 
 First step: read the repository and the instructions in AGENTS.md.
-
-Mattermost coordination: your team is `${MM_TEAM_ID}` and the shared task
-channel is `${TASK_CHANNEL_ID}`. Pass those ids straight to the mattermost
-tools — do not guess them and do not go looking them up. If a mattermost call
-returns 403 or 404 you have used a wrong id, not lost access: you are a member
-of that team and that channel.
 """)
 
 config.prompt('idle', (
@@ -237,7 +230,7 @@ ${ACCEPTANCE_MAIN}
 4. Follow the repository's conventions: its build, test and style tools, layout and
    commit style. Do not rewrite code the goal does not need.
 5. Never commit secrets, credentials or personal data.
-6. Keep each chat message under 100 words: decisions, direct questions and short
+6. Keep each message under 100 words: decisions, direct questions and short
    conclusions. Put details, logs and reasoning in issues, PRs and board entries.${MODEL_RULE}
 
 ## The first step is always
@@ -542,8 +535,8 @@ def prepare_project(cfg: SkillConfig, ctx: dict[str, Any]) -> dict[str, Any]:
         'NETWORK': NETWORK_RULES[network].format(domains=', '.join(allow_domains) or 'none'),
         'HUMAN_RULE': (
             f'**Product owner**: `{human}` owns the goal. When a requirement is ambiguous, ask in '
-            f'the task channel and mention `@{human}`, then continue with other work instead of '
-            'waiting; look for their answers in the channel and on the issues. Do not ask about '
+            f'a comment on the issue it concerns and mention `@{human}`, then continue with other work instead of '
+            'waiting; look for their answers on the issues. Do not ask about '
             'things the goal, the repository or your peers can settle.'
             if human
             else '**Fully autonomous**: there is no human to ask during this run. Settle open\n'
@@ -559,7 +552,7 @@ def prepare_project(cfg: SkillConfig, ctx: dict[str, Any]) -> dict[str, Any]:
         'PROTECTED_RULE': (
             f'Changes to these protected paths need the approval of `{human}`: '
             f'{protected_list}. Avoid them; when one must change, open the PR, say why '
-            f'in it, mention `@{human}` in the channel, and keep working on something else.'
+            f'in it, mention `@{human}` there, and keep working on something else.'
             if human
             else f'These paths are protected and no PR can change them: {protected_list}. '
                  'If one needs to change, open an issue that explains why instead.'

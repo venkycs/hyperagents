@@ -8,7 +8,6 @@ the profile too (tasks/programbench/scripts/pbench_gen_env.sh).
 
 PROFILE = dict(
     board='pbench-top',
-    channel='pbench-task',
     workers_variable='PBENCH_WORKERS_PER_TEAM',
     brief='../../tasks/programbench/prompts/benchmark_brief.txt',
     agent_mounts=['${PBENCH_BIN:-/dev/null}:/opt/pbench/executable:ro'],

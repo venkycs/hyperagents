@@ -146,10 +146,6 @@ def source_hashes() -> dict:
     return settings.source_hashes(SOURCES)
 
 
-# The longest post Mattermost stores on MySQL (its message column's 65,535 bytes, four to a character).
-MAX_POST_CHARS = 16383
-
-
 def budget_text(seconds: int) -> str:
     """The budget as the task brief states it. Every DeepSWE task's own budget is over an hour and the
     brief says only that; a shorter deadline_seconds is stated exactly."""
@@ -182,12 +178,6 @@ def render_attempt(task: Task, attempt: dict, directory: Path, config: dict) -> 
         raise ValueError(f"skills: {error}") from None
     (prompts / "task_brief.txt").write_text(task_brief)
     (prompts / "benchmark_brief.txt").write_text(benchmark_brief)
-    # The kickoff is a direct message: Mattermost takes posts of up to 16,383 characters on MySQL. The team and
-    # channel IDs the brief gets later are 26 characters each.
-    kickoff = (worker / "prompts/kickoff.txt").read_text().replace("${TASK_BRIEF}", task_brief)
-    if len(kickoff) + 2 * 26 > MAX_POST_CHARS:
-        raise ValueError(f"{task.name}: the kickoff would be {len(kickoff) + 2 * 26} characters, and a Mattermost "
-                         f"post holds {MAX_POST_CHARS}; shorten the task brief")
     # The stack mounts the briefs rendered above: the copies export_prompts writes for a config that changes
     # them are the templates, without this attempt's values.
     for name in ("benchmark_brief.txt", "task_brief.txt"):
@@ -226,8 +216,7 @@ def plan(config_path: Path, skill_config: str | None = None) -> dict:
                                      directory=f"{task.name.split('/')[-1]}/n{workers}/trial-{repeat:03d}",
                                      project=f"agensh-deepswe-{run_id}-{index:04d}",
                                      budget=config.get("deadline_seconds", task.budget),
-                                     http_port=config["port_base"] + 2 * index,
-                                     mm_port=config["port_base"] + 2 * index + 1))
+                                     http_port=config["port_base"] + index))
     settings.check_ports(config, attempts)
     run_dir.mkdir(parents=True, mode=0o700)
     try:

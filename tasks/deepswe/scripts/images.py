@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -21,8 +22,8 @@ SHARED = {
 # What those builds read.
 SHARED_CONTEXTS = ("core/mini-router", "core/board-service", "core/secret-service", "core/common",
                    "core/docker/bootstrap")
-INFRA = dict(gitea="docker.gitea.com/gitea:1.22.6", nginx="nginx:1.27-alpine", mysql="mysql:8.4",
-             mattermost="mattermost/mattermost-team-edition:10.6", proxy="python:3.13-slim")
+INFRA = dict(gitea="docker.gitea.com/gitea:1.22.6", nginx="nginx:1.27-alpine", proxy="python:3.13-slim",
+             relata=os.environ.get("RELATA_IMAGE") or "openworkbench/relata-db:v3.0.1-rc.4")
 # A harness other than Copilot: its name and the worker Dockerfile's release argument.
 NATIVE = dict(claude=("Claude Code", "CLAUDE_CLI_VERSION"), codex=("Codex", "CODEX_CLI_VERSION"))
 

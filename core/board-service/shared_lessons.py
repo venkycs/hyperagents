@@ -1,6 +1,6 @@
 # Maintain the recent shared-context view: typed notes, expiring claims,
 # patch status, conservative deduplication and prompt/lifecycle rendering.
-# Complete history is retained separately in MySQL by main.py.
+# Complete history is retained separately (team_state.py).
 
 from __future__ import annotations
 
@@ -393,7 +393,7 @@ class SharedLessons:
         return self._select_entries(snap)
 
     async def read_all(self) -> List[Dict[str, Any]]:
-        # Return the retained memory window; historical search reads MySQL directly.
+        # Return the retained memory window; a search reads the complete history.
         async with self._lock:
             return list(self._entries)
 
