@@ -49,6 +49,9 @@ def parse_patch_summary_field(content: str, field_name: str) -> Optional[str]:
     return None
 
 
+_CACHED_KEYS = frozenset(("_dk", "_sk"))
+
+
 class SharedLessonsError(ValueError):
     pass
 
@@ -194,7 +197,12 @@ class SharedLessons:
 
     @staticmethod
     def _dedupe_key(entry: Dict[str, Any]) -> Tuple[Any, str]:
-        return (entry.get("type"), " ".join(str(entry.get("content", "")).split()))
+        # A note's text never changes once admitted, and every render of the board asks for the key of every note
+        # in the window: it is worked out once and kept in the entry (as is its semantic key).
+        key = entry.get("_dk")
+        if key is None:
+            key = entry["_dk"] = (entry.get("type"), " ".join(str(entry.get("content", "")).split()))
+        return key
 
     @staticmethod
     def _render_count_key(entry: Dict[str, Any]) -> Tuple:
@@ -265,6 +273,12 @@ class SharedLessons:
     _SEM_TEST_RE = re.compile(r"\b(test_[A-Za-z0-9_]+(?:\.py)?(?:::[A-Za-z0-9_:]+)?)\b")
 
     def _semantic_key(self, entry: Dict[str, Any]) -> Optional[Tuple]:
+        # Five regular expressions over the text: kept in the entry, like the dedupe key.
+        if "_sk" not in entry:
+            entry["_sk"] = self._work_out_semantic_key(entry)
+        return entry["_sk"]
+
+    def _work_out_semantic_key(self, entry: Dict[str, Any]) -> Optional[Tuple]:
         # Require strong code/test anchors before treating distinct prose as duplicate.
         content = str(entry.get("content", ""))
         files = tuple(sorted(set(m.group(1) for m in self._SEM_FILE_RE.finditer(content))))
@@ -320,6 +334,7 @@ class SharedLessons:
                 if did not in deleg_ids:
                     deleg_ids.append(did)
             else:
+                self._semantic_key(e)           # kept in the note itself, which the copy then carries
                 ee = dict(e)
                 ee["_dup"] = 1
                 ee["_first_ts"] = ts
@@ -394,8 +409,9 @@ class SharedLessons:
 
     async def read_all(self) -> List[Dict[str, Any]]:
         # Return the retained memory window; a search reads the complete history.
+        # Without the keys an entry keeps for rendering (see _dedupe_key): they are not part of a note.
         async with self._lock:
-            return list(self._entries)
+            return [{k: v for k, v in e.items() if k not in _CACHED_KEYS} for e in self._entries]
 
 
     def format_entry_line(self, e: Dict[str, Any], now_ts: float | None = None) -> str:

@@ -14,7 +14,7 @@ def _free_port() -> int:
 
 
 class Node:
-    def __init__(self) -> None:
+    def __init__(self, env=None) -> None:
         self.binary = os.environ["RELATA_BIN"]
         self.directory = tempfile.mkdtemp(prefix="agensh-relata-")
         self.port = _free_port()
@@ -22,6 +22,7 @@ class Node:
         self.env.update(HOME=self.directory, RELATA_DATA_DIR=self.directory + "/data", RELATA_MEMORY_BUDGET_MB="1024",
                         RELATA_HTTP_BIND=f"127.0.0.1:{self.port}", RELATA_ADMIN_BIND=f"127.0.0.1:{_free_port()}",
                         RELATA_ADMIN_TOKEN=secrets.token_hex(32))
+        self.env.update(env or {})
         self.process = None
         self.token = ""
         try:

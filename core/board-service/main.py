@@ -319,6 +319,12 @@ def _gist_id(entry: Dict[str, Any]) -> int:
     return 0
 
 
+def _notice_gist(notice: Dict[str, Any]) -> int:
+    """The note a notice shows ("g12" or "p12"), 0 for an event's or an index's."""
+    ident = str(notice["id"])
+    return int(ident[1:]) if ident[:1] in ("g", "p") and ident[1:].isdigit() else 0
+
+
 def _agent_boards(agent: str) -> List[str]:
     if not BOARD_MEMBERS:
         return list(STATE.boards.keys())
@@ -500,6 +506,8 @@ async def get_pending(agent: str, limit: int = 50) -> Dict[str, Any]:
     if not notices:
         _release_pending_lease(agent, lease_token)
         return {"agent": agent, "notices": []}
+    # What is shown is durable first: the agent's own events, and the notes (a crash must not take back what was read).
+    await STATE.team.durable(agent, [number for number in map(_notice_gist, notices) if number])
     return {"agent": agent, "notices": notices, "lease_token": lease_token}
 
 
@@ -551,7 +559,7 @@ async def post_shown(agent: str, body: Dict[str, Any]) -> Dict[str, Any]:
             STATE.team.retire_run_phase(agent, bid, number)
         elif number in gist_ids:
             STATE.team.advance_board_cursor(agent, bid, number)
-    await STATE.team.durable()
+    await STATE.team.durable(agent, gist_ids + phase_ids)
     if lease_token is not None:
         # Token matching protects a newer post-expiry owner.
         _release_pending_lease(agent, lease_token)
@@ -799,6 +807,7 @@ async def get_snapshot(
     snaps, at = await STATE.snapshot_many(board_ids)
     # Turn starts consume unread gists; explicit board_read returns the live view.
     out: Dict[str, Any] = {}
+    shown: List[int] = []
     for bid in board_ids:
         b = STATE.board(bid)
         phase = STATE.run_phases.get(bid)
@@ -815,11 +824,16 @@ async def get_snapshot(
 
         # Past every note this snapshot considered: one it folded into another or left out as an
         # expired claim is not news at the next turn either.
-        STATE.team.advance_board_cursor(viewer, bid, max((_gist_id(e) for e in snap), default=0))
+        newest = max((_gist_id(e) for e in snap), default=0)
+        shown.append(newest)
+        STATE.team.advance_board_cursor(viewer, bid, newest)
         if phase:
+            shown.append(_gist_id(phase))
             STATE.team.advance_board_cursor(viewer, _phase_cursor_key(bid), _gist_id(phase))
             STATE.team.retire_run_phase(viewer, bid, _gist_id(phase))
-    await STATE.team.durable()
+    # The viewer's cursor and the notes it passes are durable before the answer: a crash cannot give a number
+    # again to another note that the cursor would then skip.
+    await STATE.team.durable(viewer, shown)
     return {"viewer": viewer, "snapshot_at": at, "boards": out}
 
 
@@ -902,7 +916,8 @@ async def post_router(agent: str, operation: str, call: Dict[str, Any], x_intern
         result = run(agent, call, int(time.time() * 1000))
     except (KeyError, TypeError, ValueError) as error:
         raise HTTPException(status_code=400, detail=f"bad {operation} call: {error!r}")
-    await STATE.team.durable()
+    # Only this agent's changes (and the earlier ones the queue holds before them): an idle poll waits for no one.
+    await STATE.team.durable(agent)
     return {"result": result}
 
 

@@ -5,7 +5,7 @@ context design is inspired by [DeLM](https://github.com/yuzhenmao/DeLM).
 The service is the only client of [RelataDB](https://www.relatadb.dev), the project's only database. It
 holds the team's state in memory (the notes, the direct messages, each worker's
 event queue, cursors and session IDs) and records every change; it answers a
-request once the change is durable. Every admitted gist is kept, and a recent
+request once the changes it depends on are durable. Every admitted gist is kept, and a recent
 in-memory view supports prompt delivery. The service checks text
 deterministically, without running the verification commands an agent reports.
 
@@ -111,9 +111,29 @@ runner's `docker exec` is). Forwarding headers are ignored. A worker therefore
 cannot post as the harness, pin a run phase, or read the operator's view.
 
 **Storage.** The state lives in RelataDB tables written by `relata_store.py`
-(a longer text field is stored in pieces) and is read in full at startup.
+(a longer text field is stored in pieces) and is read in full at startup. The
+text fields that are never searched in the database (`piece`, `detail`, `payload`,
+`content`, `last_error`) are stored under a name that starts with `_`, which
+RelataDB does not index for full-text search; indexing them cost far more than the
+write itself. Rows written under the plain names are still read. The writer keeps
+one connection to RelataDB open and, if it was closed, opens another and repeats the
+commit under the same idempotency key.
+
+**What a request waits for.** A change is queued when it is made and committed in
+order, up to 64 to a bundle. A call waits only for the changes its answer depends on:
+the state keeps for each worker the number of its last change (`TeamState._seq`, set
+after each event, cursor or value of that worker) and each note carries its own number.
+`/pending` (when it has notices), `/shown`, `/snapshot` and `/router/*` wait up to the
+worker's own number and the notes they show; an idle `/pending` waits for nothing, so a
+stalled commit of another worker does not hold it. An event that someone else adds for a
+worker (a message, a system event, a kickoff, a run phase) counts as that worker's change.
+A repeated call waits for the first call's change, because it waits for the worker's last
+number. Writes that change several workers or the board (`/note`, `/message`,
+`/system/event`, `/system/kickoff`) wait for everything made so far. The rule that
+no answer may rest on something that is not durable is covered by the `Durability` tests.
 
 **Tests.** `core/board-service/tests` runs against a private RelataDB node:
 `RELATA_BIN=<relata binary> python3 -m unittest discover -s core/board-service/tests`.
+`Rendering` checks that the keys a note keeps for rendering change nothing that is shown.
 `test_router.py` also exercises the router's event store; it needs `ROUTER_DIST`,
 the router's build (`npm run build` in `core/mini-router`).

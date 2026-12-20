@@ -10,8 +10,11 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import heapq
 import http.client
+import itertools
 import json
+import threading
 import time
 import urllib.parse
 import uuid
@@ -25,6 +28,11 @@ MAX_BUNDLE_BYTES = 900_000
 # several fields of this length still fits in a bundle.
 CHUNK_CHARS = 40_000
 BLOB_TABLE = "AgenshBlob"
+# Long texts that nothing searches in RelataDB. RelataDB puts every text field of a row in its full-text index,
+# except fields whose name starts with "_" (its convention for internal fields): high-entropy text such as base64
+# made the database use 20 times the CPU of a commit, in a backlog that stalled later commits. Such a field is
+# stored under "_" + its name and read back under its own.
+UNINDEXED = frozenset(("piece", "detail", "payload", "content", "last_error"))
 PAGE_ROWS = 1000
 # How long a commit is retried, under one idempotency key, before the service gives up and is restarted.
 COMMIT_DEADLINE_SECONDS = 120.0
@@ -41,7 +49,7 @@ class RelataError(RuntimeError):
 
 
 class RelataClient:
-    """A blocking client of the few routes the service uses. Each call has a connection of its own."""
+    """A blocking client of the few routes the service uses. It keeps one connection; calls are made one at a time."""
 
     def __init__(self, url: str, token: str, timeout: float = 60.0) -> None:
         parts = urllib.parse.urlsplit(url)
@@ -52,20 +60,40 @@ class RelataClient:
         self._prefix = parts.path.rstrip("/")
         self._token = token
         self._timeout = timeout
+        self._connection: Optional[http.client.HTTPConnection] = None
+        self._lock = threading.Lock()
+
+    def _open(self):
+        kind = http.client.HTTPSConnection if self._https else http.client.HTTPConnection
+        return kind(self._host, self._port, timeout=self._timeout)
 
     def request(self, method: str, path: str, body: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        kind = http.client.HTTPSConnection if self._https else http.client.HTTPConnection
-        connection = kind(self._host, self._port, timeout=self._timeout)
+        """One request on a connection that is kept between calls. A connection the server has closed since the last
+        call is replaced and the request sent again at once: every route used is safe to repeat (a commit carries its
+        idempotency key)."""
         headers = {"Content-Type": "application/json"}
         if self._token:
             headers["Authorization"] = f"Bearer {self._token}"
-        try:
-            data = None if body is None else json.dumps(body, ensure_ascii=False).encode()
-            connection.request(method, self._prefix + path, data, headers)
-            response = connection.getresponse()
-            raw = response.read()
-        finally:
-            connection.close()
+        data = None if body is None else json.dumps(body, ensure_ascii=False).encode()
+        with self._lock:
+            for attempt in (0, 1):
+                reused = self._connection is not None
+                connection = self._connection or self._open()
+                self._connection = None
+                try:
+                    connection.request(method, self._prefix + path, data, headers)
+                    response = connection.getresponse()
+                    raw = response.read()
+                except (OSError, http.client.HTTPException):
+                    connection.close()
+                    if reused and attempt == 0:
+                        continue
+                    raise
+                if response.will_close:
+                    connection.close()
+                else:
+                    self._connection = connection
+                break
         try:
             answer = json.loads(raw) if raw else {}
         except ValueError:
@@ -77,11 +105,21 @@ class RelataClient:
                               str(answer.get("detail") or raw[:300].decode(errors="replace")))
         return answer
 
+    def close(self) -> None:
+        with self._lock:
+            if self._connection is not None:
+                self._connection.close()
+                self._connection = None
+
     def query(self, sql: str, params: Optional[List[Any]] = None) -> List[Dict[str, Any]]:
+        return self.query_page(sql, params)[0]
+
+    def query_page(self, sql: str, params: Optional[List[Any]] = None) -> Tuple[List[Dict[str, Any]], Optional[str]]:
         body: Dict[str, Any] = {"sql": sql}
         if params:
             body["params"] = params
-        return list(self.request("POST", "/v1/query", body).get("data") or [])
+        answer = self.request("POST", "/v1/query", body)
+        return list(answer.get("data") or []), answer.get("next_cursor")
 
     def ready(self) -> bool:
         try:
@@ -135,39 +173,59 @@ class RelataStore:
         self._queued_blobs: Set[str] = set()
         self._made = 0
         self._durable = 0
-        self._waiters: Deque[Tuple[int, asyncio.Future]] = deque()
+        self._waiters: List[Tuple[int, int, asyncio.Future]] = []   # a heap: (the change number awaited, tie, future)
+        self._tie = itertools.count()
         self._wake = asyncio.Event()
         self._task: Optional[asyncio.Task] = None
         self._failure: Optional[BaseException] = None
 
     # ---- reading, at startup ----
 
-    def load(self, table: str) -> Iterator[Tuple[str, Dict[str, Any]]]:
-        """Every row of a table as (key, row), in key order. Blocking: for startup, before the writer runs."""
-        last = ""
+    def _pages(self, table: str, columns: str, rows: int) -> Iterator[List[Dict[str, Any]]]:
+        """A table's rows in key order, a page at a time. The page is `ORDER BY id LIMIT n [AFTER cursor]` with no WHERE:
+        RelataDB does not reserve query memory for such a read, while a `WHERE id > ...` is charged the whole table
+        however short its LIMIT, and a node restarted after a crash (its rows on disk) refuses it with 503
+        memory-pressure for as long as the table is bigger than the budget: the board could then never start."""
+        cursor = None
         while True:
+            after = " AFTER '" + cursor.replace("'", "''") + "'" if cursor else ""
             try:
-                rows = self.client.query(f"SELECT * FROM {table} WHERE id > $1 ORDER BY id LIMIT {PAGE_ROWS}", [last])
+                page, cursor = self.client.query_page(f"SELECT {columns} FROM {table} ORDER BY id LIMIT {rows}{after}")
             except RelataError as error:
-                if not last and is_unknown_table(error):
+                if cursor is None and not after and is_unknown_table(error):
                     return
                 raise
-            for row in rows:
+            if page:
+                yield page
+            if len(page) < rows:
+                return
+            if not cursor:
+                raise RuntimeError(f"RelataDB gave no cursor after a full page of {table}")
+
+    def load(self, table: str) -> Iterator[Tuple[str, Dict[str, Any]]]:
+        """Every row of a table as (key, row), in key order. Blocking: for startup, before the writer runs."""
+        for page in self._pages(table, "*", PAGE_ROWS):
+            for row in page:
                 key = str(row["id"])
                 self._stored.add((table, key))
                 yield key, self._unpack(row)
-            if len(rows) < PAGE_ROWS:
-                return
-            last = str(rows[-1]["id"])
+
+    def learn_keys(self, table: str) -> None:
+        """Note which rows a table holds, without reading them: the long texts' pieces are large and only their names matter."""
+        for page in self._pages(table, "id", PAGE_ROWS * 10):
+            self._stored.update((table, str(row["id"])) for row in page)
 
     def _unpack(self, row: Dict[str, Any]) -> Dict[str, Any]:
         blobs = row.get("blobs")
         out = {name: value for name, value in row.items()
                if value is not None and name not in ("id", "blobs", "created_by") and not name.startswith("_")}
+        for name in UNINDEXED:
+            if row.get("_" + name) is not None:
+                out[name] = row["_" + name]
         for name, (digest, count) in (json.loads(blobs) if blobs else {}).items():
             keys = [f"{digest}-{index}" for index in range(count)]
-            parts = {str(part["id"]): str(part["piece"]) for at in range(0, count, 100) for part in
-                     self.client.query(f"SELECT id, piece FROM {BLOB_TABLE} WHERE id IN ($1)", [keys[at:at + 100]])}
+            parts = {str(part["id"]): str(part.get("_piece", part.get("piece"))) for at in range(0, count, 100) for part in
+                     self.client.query(f"SELECT * FROM {BLOB_TABLE} WHERE id IN ($1)", [keys[at:at + 100]])}
             if len(parts) != count:
                 raise RuntimeError(f"RelataDB holds {len(parts)} of the {count} pieces of {digest}")
             self._stored.update((BLOB_TABLE, key) for key in keys)
@@ -186,7 +244,7 @@ class RelataStore:
             if isinstance(value, str) and len(value) > CHUNK_CHARS:
                 blobs[name] = self._put_blob(value)
             else:
-                stored[name] = value
+                stored["_" + name if name in UNINDEXED else name] = value
         if blobs:
             stored["blobs"] = json.dumps(blobs)
         self._push(_Change((table, key), stored))
@@ -202,7 +260,7 @@ class RelataStore:
         if last not in self._stored and digest not in self._queued_blobs:
             self._queued_blobs.add(digest)
             for index, piece in enumerate(pieces):
-                self._push(_Change((BLOB_TABLE, f"{digest}-{index}"), {"piece": piece}))
+                self._push(_Change((BLOB_TABLE, f"{digest}-{index}"), {"_piece": piece}))
         return digest, len(pieces)
 
     def _push(self, change: _Change) -> None:
@@ -212,13 +270,21 @@ class RelataStore:
         self._made += 1
         self._wake.set()
 
-    async def flush(self) -> None:
+    @property
+    def made(self) -> int:
+        """The number of the last change queued: what flush(upto) takes."""
+        return self._made
+
+    async def flush(self, upto: Optional[int] = None) -> None:
+        """Return once every change up to number `upto` (default: every change queued so far) is durable. The queue
+        commits in order, so the changes before it are durable too, and those after it are not waited for."""
         if self._failure is not None:
             raise RuntimeError("the store has failed") from self._failure
-        if self._durable >= self._made:
+        target = self._made if upto is None else min(upto, self._made)
+        if self._durable >= target:
             return
         waiter = asyncio.get_running_loop().create_future()
-        self._waiters.append((self._made, waiter))
+        heapq.heappush(self._waiters, (target, next(self._tie), waiter))
         await waiter
 
     def start(self) -> None:
@@ -232,6 +298,7 @@ class RelataStore:
         finally:
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)
+            self.client.close()
 
     def _take(self) -> Tuple[List[Dict[str, Any]], Dict[Key, Optional[Dict[str, Any]]], int]:
         """The next bundle: the longest run of queued changes that fits, each row as its last change left it.
@@ -271,14 +338,14 @@ class RelataStore:
                             self._queued_blobs.discard(key[1].rsplit("-", 1)[0])
                     self._durable += taken
                     while self._waiters and self._waiters[0][0] <= self._durable:
-                        waiter = self._waiters.popleft()[1]
+                        waiter = heapq.heappop(self._waiters)[2]
                         if not waiter.done():
                             waiter.set_result(None)
         except asyncio.CancelledError:
             raise
         except BaseException as error:
             self._failure = error
-            for _, waiter in self._waiters:
+            for _, _, waiter in self._waiters:
                 if not waiter.done():
                     waiter.set_exception(RuntimeError(f"the change could not be recorded: {error}"))
             self._waiters.clear()

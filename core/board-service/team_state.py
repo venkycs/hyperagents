@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import time
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from relata_store import BLOB_TABLE, RelataStore
 
@@ -47,7 +47,9 @@ def is_for(event: Dict[str, Any], account: Optional[str]) -> bool:
 class TeamState:
     def __init__(self, store: RelataStore, monotonic: Callable[[], float] = time.monotonic) -> None:
         self.store = store
-        self.durable = store.flush
+        # The number of the last queued change of each agent's events, cursors and values, whoever made it: what an
+        # answer about that agent waits for. A note carries its own number in gist["_seq"].
+        self._seq: Dict[str, int] = {}
         self._monotonic = monotonic
         self.gists: List[Dict[str, Any]] = []
         self._last_gist = 0
@@ -61,6 +63,25 @@ class TeamState:
         self._values: Dict[Tuple[str, str], Tuple[str, int]] = {}
         # When a failed event may be retried, on this process's monotonic clock: (attempts, deadline).
         self._deadlines: Dict[int, Tuple[int, float]] = {}
+
+    def _touch(self, agent: str) -> None:
+        self._seq[agent] = self.store.made
+
+    async def durable(self, agent: Optional[str] = None, gists: Iterable[int] = ()) -> None:
+        """Return once what an answer rests on is durable. Without arguments: every change made so far, for a call
+        that changes things of several agents or of the board. For one agent: that agent's own events, cursors
+        and values (whoever changed them, so a repeated call whose answer was lost waits for the first call's
+        change), and the notes numbered in `gists` (a cursor that passes a note, or a notice that shows it, must not
+        outlive it). Other agents' changes are not waited for: the queue commits in order, so waiting for a number
+        is enough. A reader never exposes, and never rests on, a change that a crash could still take back."""
+        if agent is None:
+            return await self.store.flush()
+        upto = self._seq.get(agent, 0)
+        for number in gists:
+            gist = self.gist(number)
+            if gist is not None:
+                upto = max(upto, gist.get("_seq", 0))
+        await self.store.flush(upto)
 
     def load(self) -> None:
         """Read the recorded state. Blocking: at startup, before the writer runs."""
@@ -83,8 +104,7 @@ class TeamState:
             self._cursors[(row["agent"], row["name"])] = row["position"]
         for _, row in self.store.load(VALUES):
             self._values[(row["agent"], row["name"])] = (row.get("value", ""), int(row["updated_at"]))
-        for _ in self.store.load(BLOB_TABLE):
-            pass    # The store learns which long texts it holds.
+        self.store.learn_keys(BLOB_TABLE)      # The store learns which long texts it holds.
 
     # ---- the board's notes ----
 
@@ -95,6 +115,7 @@ class TeamState:
                     delegation_id=entry.get("delegation_id"), detail=detail or None)
         self.gists.append(gist)
         self.store.put(GISTS, _key(gist["id"]), {k: v for k, v in gist.items() if k != "id"})
+        gist["_seq"] = self.store.made
         return gist["id"]
 
     def gist(self, number: int) -> Optional[Dict[str, Any]]:
@@ -114,6 +135,7 @@ class TeamState:
             return
         self._cursors[(agent, name)] = position
         self.store.put(CURSORS, f"{agent}/{name}", dict(agent=agent, name=name, position=position))
+        self._touch(agent)
 
     def board_cursor(self, agent: str, board_id: str) -> int:
         return int(self.cursor(agent, "board:" + board_id) or 0)
@@ -129,6 +151,7 @@ class TeamState:
     def set_value(self, agent: str, name: str, value: str, updated_at: int) -> None:
         self._values[(agent, name)] = (value, updated_at)
         self.store.put(VALUES, f"{agent}/{name}", dict(agent=agent, name=name, value=value, updated_at=updated_at))
+        self._touch(agent)
 
     def replace_value(self, agent: str, name: str, value: str, previous: Optional[Tuple[str, int]], now: int) -> bool:
         """Set a value only if it is still the one the caller read: a setup that finishes late does not
@@ -147,6 +170,7 @@ class TeamState:
         row["payload"] = json.dumps(event["payload"], ensure_ascii=False)
         row["shown"] = event["shown"] or None
         self.store.put(EVENTS, _key(event["id"]), row)
+        self._touch(event["agent"])
 
     def _count_sent(self, agent: str, sent_at: Optional[int]) -> None:
         self._sent_count[agent] = self._sent_count.get(agent, 0) + 1

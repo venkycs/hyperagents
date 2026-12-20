@@ -12,6 +12,9 @@ class Recording:
         self.bundles, self.fail, self.gate = [], fail, threading.Event()
         self.gate.set()
 
+    def close(self):
+        pass
+
     def commit(self, operations):
         self.gate.wait(10)
         if self.fail:
@@ -76,7 +79,7 @@ class Database(unittest.IsolatedAsyncioTestCase):
     async def test_state_survives_a_kill(self):
         store = self.store()
         self.assertEqual(list(store.load("AgenshT1")), [])
-        list(store.load("AgenshBlob"))
+        store.learn_keys("AgenshBlob")
         store.start()
         long = "é\"\\\n\x01漢😀" * (CHUNK_CHARS // 2)
         store.put("AgenshT1", "long", {"n": 1, "text": long, "absent": None})
@@ -115,6 +118,53 @@ class Database(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(store.close(), 30)
         self.assertEqual(calls, [False, True])
         self.assertEqual(dict(self.store().load("AgenshT2")), {"a": {"n": 1}})
+
+    async def test_unindexed_fields_and_a_replaced_connection(self):
+        client = self.node.client(); store = self.store(client)
+        self.assertEqual(list(store.load("AgenshT3")), [])
+        store.start()
+        big = "".join(chr(33 + (i * 7919) % 90) for i in range(CHUNK_CHARS + 5))
+        store.put("AgenshT3", "a", {"payload": '{"x": 1}', "detail": big, "content": "c", "last_error": None, "n": 1})
+        await store.flush()
+        client._connection.sock.close()          # the server (or a proxy) closed the idle connection
+        store.put("AgenshT3", "b", {"payload": "p2"}); await store.flush()
+        rows = client.query("SELECT * FROM AgenshT3 ORDER BY id")
+        self.assertIn("_payload", rows[0]); self.assertNotIn("payload", rows[0])
+        again = dict(self.store().load("AgenshT3"))
+        self.assertEqual(again["a"], {"payload": '{"x": 1}', "detail": big, "content": "c", "n": 1})
+        self.assertEqual(again["b"], {"payload": "p2"})
+        await store.close()
+
+
+@unittest.skipUnless(os.environ.get("RELATA_BIN"), "RELATA_BIN is not set")
+class SmallQueryBudget(unittest.IsolatedAsyncioTestCase):
+    """A node restarted after a crash holds its rows on disk, and RelataDB refuses a read of a table bigger than its
+    query memory budget if the read has a WHERE, whatever its LIMIT (503 memory-pressure, no retry can succeed):
+    the board's startup load must not be such a read, or a big board could never start again."""
+
+    async def test_load_after_a_crash_is_not_refused_by_a_small_query_budget(self):
+        node = Node(env={"RELATA_MEMORY_BUDGET_MB": "200", "RELATA_QUERY_INFLIGHT_MAX_BYTES": str(2 * 1024 * 1024)})
+        self.addCleanup(node.close)
+        store = RelataStore(node.client(), self.fail); store.start()
+        rows = 1500
+        for n in range(rows):
+            store.put("AgenshBig", f"{n:06d}", {"n": n, "text": "x" * 39000})
+            if n % 30 == 29:
+                await store.flush()
+        await store.flush()
+        node.kill(); node.start()
+        client = node.client()
+        # The precondition: the read the board used to make is refused on this node.
+        with self.assertRaises(RelataError) as refused:
+            client.query("SELECT * FROM AgenshBig WHERE id > $1 ORDER BY id LIMIT 1000", [""])
+        self.assertEqual(refused.exception.status, 503)
+        again = RelataStore(client, self.fail)
+        loaded = list(again.load("AgenshBig"))
+        self.assertEqual([key for key, _ in loaded], [f"{n:06d}" for n in range(rows)])
+        self.assertEqual(loaded[1234][1], {"n": 1234, "text": "x" * 39000})
+        again.learn_keys("AgenshBig")
+        self.assertEqual(len([key for table, key in again._stored if table == "AgenshBig"]), rows)
+        self.assertEqual(list(again.load("AgenshNever")), [])
 
 
 if __name__ == "__main__":
